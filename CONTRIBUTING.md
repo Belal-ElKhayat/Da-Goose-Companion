@@ -34,7 +34,7 @@ CI runs these on Windows with Python 3.12 and 3.13.
 - Keep Windows-only calls guarded so modules import and tests run on non-Windows CI/dev machines.
 - Never rewrite working code just to change style; keep diffs focused.
 - Preserve the goose's humor and personality in quips/dialogue; don't sanitize it into corporate oatmeal.
-- No heavy runtime dependencies — only PyQt6 is required at runtime. Sounds must stay synthesized in memory with `wave` + `struct` (no bundled audio).
+- No heavy runtime dependencies — only PyQt6 is required at runtime. Goose sounds come from the bundled pack (`assets/sounds/default/`) or a user override pack; synthesized fallbacks in `da_goose/sound_effects.py` are used for missing/failed groups and for events that have no recording.
 - Never log or persist API keys, screenshots, or raw window titles. Use `da_goose.secure_storage` for secrets and `logging.getLogger("da_goose.*")` for logs.
 - Data files belong in `da_goose/data/` and must be declared in `pyproject.toml` package data and `main.spec` datas.
 - Keep the version in sync across `da_goose/__init__.py`, `assets/version_info.txt`, and `installer/DaGooseCompanion.iss`.
@@ -55,9 +55,9 @@ Add pure-logic tests where possible (config migrations, matching, Gemini parsing
 ## Commits & PRs
 
 - Small, logical commits; explain the "why" in the message.
-- Update `CHANGELOG.md` under an "Unreleased" section for user-visible changes.
+- Update `CHANGELOG.md` under the current version section for user-visible changes.
 - Include screenshots/GIFs for visual changes.
-- By contributing you agree your contributions are licensed under the repository's license terms (see the repository owner if no `LICENSE` file is present).
+- By contributing you agree your contributions are licensed under the repository's license terms (see [LICENSE](LICENSE)).
 
 ## Release process
 
@@ -86,7 +86,7 @@ Add pure-logic tests where possible (config migrations, matching, Gemini parsing
 **Checksums.** The release workflow publishes `SHA256SUMS.txt` covering the portable EXE and installer. To verify or regenerate locally:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 dist\DaGooseCompanion-v1.0.0-portable.exe, installer\Output\DaGooseCompanion-Setup-1.0.0.exe |
+Get-FileHash -Algorithm SHA256 dist\DaGooseCompanion-v1.1.0-portable.exe, installer\Output\DaGooseCompanion-Setup-1.1.0.exe |
   ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
 ```
 

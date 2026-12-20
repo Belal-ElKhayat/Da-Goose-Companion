@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller build specification for Da Goose Companion v1.0.0.
+"""PyInstaller build specification for Da Goose Companion v1.1.0.
 
 Build from the repository root with::
 

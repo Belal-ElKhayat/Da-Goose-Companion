@@ -4,8 +4,9 @@
 
 | Version | Supported |
 | :--- | :--- |
-| 1.0.x | ✅ Current stable line |
-| < 1.0 (beta) | ❌ No longer supported; upgrade to 1.0.x |
+| 1.1.x | ✅ Current stable line |
+| 1.0.x | ❌ No longer supported; upgrade to 1.1.x |
+| < 1.0 (beta) | ❌ No longer supported; upgrade to 1.1.x |
 
 ## Reporting a vulnerability
 

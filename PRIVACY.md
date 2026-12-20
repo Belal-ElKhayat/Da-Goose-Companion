@@ -1,6 +1,6 @@
 # Privacy Guide — Da Goose Companion
 
-_Last updated: 2026-12-20 · Applies to Da Goose Companion v1.0.0_
+_Last updated: 2026-12-20 · Applies to Da Goose Companion v1.1.0_
 
 Da Goose Companion is a local-first Windows desktop companion. It has **no analytics, no telemetry, no crash reporting service, and no advertising**. This page explains exactly what stays on your PC and what can leave it when you choose to use online features.
 
@@ -9,7 +9,7 @@ Da Goose Companion is a local-first Windows desktop companion. It has **no analy
 | Data | Where | Notes |
 | :--- | :--- | :--- |
 | Preferences | `%APPDATA%\DaGooseCompanion\config.json` | Written atomically; a corrupt file is backed up to `config.json.bak` and replaced with defaults. |
-| Gemini API key | `gemini_api_key_enc` in `config.json` | Encrypted with Windows DPAPI for the current Windows user and stored as a `dpapi:` token. It is never written in plaintext by v1.0.0. (If DPAPI is unavailable, e.g. a non-Windows development environment, a clearly marked `plain:` fallback is used; the shipped app is Windows-only.) |
+| Gemini API key | `gemini_api_key_enc` in `config.json` | Encrypted with Windows DPAPI for the current Windows user and stored as a `dpapi:` token. It is never written in plaintext by v1.1.0. (If DPAPI is unavailable, e.g. a non-Windows development environment, a clearly marked `plain:` fallback is used; the shipped app is Windows-only.) |
 | Logs | `%APPDATA%\DaGooseCompanion\logs\da_goose.log` (+ up to 3 rotated backups) | Rotating log, ~1 MB each. Logs never intentionally include API keys or screenshot contents. |
 | Doomscroll Guard activity | In memory only | Window titles and process names are inspected locally each poll to match keywords; they are not stored to disk or uploaded. |
 | Screenshots for AI peeks | In memory only | Captured as a downscaled JPEG on the GUI thread, passed to a background worker, and never written to disk by the app. |

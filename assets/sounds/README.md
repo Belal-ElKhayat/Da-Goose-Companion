@@ -28,11 +28,11 @@ attribution/license manifest and measured source properties.
 ## Regenerating / checking
 
 ```powershell
-.\.venv\Scripts\python.exe tools\make_goose_sounds.py --inspect       # A1 source measurements
-.\.venv\Scripts\python.exe tools\make_goose_sounds.py                 # regenerate default pack
-.\.venv\Scripts\python.exe tools\make_goose_sounds.py --check         # objective QA on WAVs
-.\.venv\Scripts\python.exe tools\make_goose_sounds.py --print-manifest
-.\.venv\Scripts\python.exe tools\check_release_ready.py               # release gate
+.\venv\Scripts\python.exe tools\make_goose_sounds.py --inspect       # A1 source measurements
+.\venv\Scripts\python.exe tools\make_goose_sounds.py                 # regenerate default pack
+.\venv\Scripts\python.exe tools\make_goose_sounds.py --check         # objective QA on WAVs
+.\venv\Scripts\python.exe tools\make_goose_sounds.py --print-manifest
+.\venv\Scripts\python.exe tools\check_release_ready.py               # release gate
 ```
 
 Decoding non-PCM sources (the MP3) needs `ffmpeg` on `PATH` only at generation
