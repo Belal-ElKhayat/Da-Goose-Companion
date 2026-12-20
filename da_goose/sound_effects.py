@@ -23,6 +23,8 @@ import time
 import wave
 from collections.abc import Callable, Sequence
 
+from .daily_stats import record_honk
+
 try:
     import winsound
 
@@ -839,6 +841,7 @@ class SoundFX:
     @classmethod
     def play_honk(cls) -> None:
         cls.play_random_whaack()
+        record_honk()
 
     @classmethod
     def play_quack(cls) -> None:

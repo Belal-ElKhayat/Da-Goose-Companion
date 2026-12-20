@@ -34,6 +34,11 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
 from . import APP_NAME, __version__
+from .achievements import (
+    check_and_award_first_honk,
+    check_and_award_nap,
+    set_achievement_unlocked_callback,
+)
 from .ai_worker import GeminiScreenPeekWorker, capture_desktop_thumbnail
 from .config_manager import ConfigManager
 from .constants import AI_CONSENT_VERSION
@@ -536,6 +541,23 @@ class GooseWindow(QWidget):
         # Anti-Doomscroll Monitor Worker
         self._init_monitor()
 
+        # Achievements toast callback — show tray notifications when milestones are hit
+
+        def _on_achievement(name: str, desc: str) -> None:
+            if not (self.cfg.get("tray_notifications", False) and QSystemTrayIcon.supportsMessages() and self.tray_icon is not None):
+                return
+            try:
+                self.tray_icon.showMessage(
+                    "Achievement Unlocked!",
+                    f"{name}: {desc}",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    4000,
+                )
+            except Exception:
+                pass
+
+        set_achievement_unlocked_callback(_on_achievement)
+
         # System Tray Icon (Hidden icons notification area ^)
         self._init_tray_icon()
 
@@ -693,6 +715,7 @@ class GooseWindow(QWidget):
     def _greet(self):
         skin_name = self.painter_engine.skin.get("name", "Da Goose")
         SoundFX.play_greet()
+        check_and_award_first_honk()
         self.say(f"WHAACK! {skin_name} is on duty on your taskbar!", duration_sec=5.0)
 
     def _current_screen(self, *, prefer_cursor: bool = False):
@@ -1989,6 +2012,7 @@ class GooseWindow(QWidget):
         self.painter_engine.set_expression("sleeping")
         self.speech_bubble.hide_bubble()
         SoundFX.play_nap()
+        check_and_award_nap()
         if not self._is_paused():
             self.anim_timer.setInterval(90)
 

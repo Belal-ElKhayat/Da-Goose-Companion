@@ -574,6 +574,12 @@ class WindowMonitorWorker(QThread):
                     if self._in_alert_state:
                         self._in_alert_state = False
                         self.doomscroll_cleared.emit()
+                    # If a meeting app is detected, also pause doomscroll so the goose
+                    # doesn't pester someone in a call/meeting.
+                    if self._enabled and self.is_meeting_app(info.title, info.process):
+                        if self._in_alert_state:
+                            self._in_alert_state = False
+                            self.doomscroll_cleared.emit()
                     last_poll = now
                     continue
 
@@ -620,3 +626,28 @@ class WindowMonitorWorker(QThread):
             return template.format(site=key.capitalize(), mins=mins)
         except Exception:
             return f"Honk! {mins} minutes on {key}. Back to work!"
+
+    def is_meeting_app(self, title: str, process: str) -> bool:
+        """Heuristic: return True if the foreground window looks like a meeting/video app.
+
+        Uses title and process name pattern matching. Pure logic, no external calls.
+        """
+        title_low = (title or "").lower()
+        proc_low = (process or "").lower()
+        meeting_keywords = (
+            "teams", "zoom", "google meet", "meet now", "webex",
+            "skype", "gotomeeting", "cisco", " Webex ", "hangouts",
+        )
+        meeting_titles = (
+            "meeting", "call", "video", "conference", "hangout",
+        )
+        # Process name matches
+        if any(k in proc_low for k in meeting_keywords):
+            return True
+        # Title matches
+        if any(k in title_low for k in meeting_titles):
+            return True
+        # Common meeting/exclusion patterns
+        if any(pattern in title_low for pattern in ("@", "call ", "audio ", "dial ")):
+            return True
+        return False
