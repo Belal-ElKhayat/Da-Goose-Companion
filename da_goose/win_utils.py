@@ -11,6 +11,7 @@ import logging
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from PyQt6.QtCore import QAbstractNativeEventFilter, QByteArray
 
@@ -43,6 +44,10 @@ WTS_REMOTE_DISCONNECT = 0x4
 WTS_SESSION_LOCK = 0x7
 WTS_SESSION_UNLOCK = 0x8
 NOTIFY_FOR_THIS_SESSION = 0
+
+# Mouse hit-testing for the click-through roaming overlay
+WM_NCHITTEST = 0x0084
+HTTRANSPARENT = -1
 
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE_NAME = "DaGooseCompanion"
@@ -296,3 +301,49 @@ class SystemEventFilter(QAbstractNativeEventFilter):
         except Exception:
             log.debug("nativeEventFilter failed", exc_info=True)
         return False, 0
+
+
+class ClickThroughFilter(QAbstractNativeEventFilter):
+    """Makes empty areas of the full-screen goose overlay click-through.
+
+    The overlay window exposes ``_is_hit_global(x, y)`` telling whether a
+    screen point is over the goose, its chair or its speech bubble.  For every
+    other point ``WM_NCHITTEST`` answers ``HTTRANSPARENT`` so mouse input
+    reaches the windows underneath.  Any failure fails open (click-through)
+    so a bug here can never make the desktop unclickable.
+    """
+
+    def __init__(self, window: Any):
+        super().__init__()
+        self._window = window
+
+    def nativeEventFilter(self, event_type, message):  # noqa: N802 (Qt API)
+        if not IS_WINDOWS:
+            return False, 0
+        try:
+            if isinstance(event_type, (QByteArray, bytes, bytearray)):
+                et = bytes(event_type)
+            else:
+                et = str(event_type).encode()
+            if et not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+                return False, 0
+            from ctypes import wintypes
+
+            msg = wintypes.MSG.from_address(int(message))
+            if int(msg.message) != WM_NCHITTEST:
+                return False, 0
+            lparam = int(msg.lParam)
+            x = ctypes.c_short(lparam & 0xFFFF).value
+            y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+        except Exception:
+            return False, 0
+        try:
+            hwnd = int(self._window.winId())
+            if int(msg.hWnd or 0) != hwnd:
+                return False, 0
+            if self._window._is_hit_global(int(x), int(y)):
+                return False, 0
+            return True, HTTRANSPARENT
+        except Exception:
+            log.debug("Click-through hit test failed; passing click through", exc_info=True)
+            return True, HTTRANSPARENT

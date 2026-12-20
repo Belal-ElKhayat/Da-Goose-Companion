@@ -413,6 +413,7 @@ class GoosePainter:
         self.goose_off_y = 0.0
         self.run_cycle = 0.0
         self.sprint_dir = 1.0  # 1 facing right, -1 facing left
+        self.is_pecking = False  # Boss Chase pecking lunge animation
 
         # Chaos Mode States
         self.stolen_item: str | None = None  # bell, key, mug, scissors, pointer
@@ -844,9 +845,14 @@ class GoosePainter:
         painter.setBrush(QBrush(foot_c))
         painter.drawEllipse(QRectF(8.0 + leg_stride_2 - 4.0, 8.0, 10.0, 6.0))
 
-        # Tilt body forward in sprint
+        # Tilt body forward in sprint (and lunge repeatedly while pecking)
         painter.save()
-        painter.rotate(14.0)
+        if self.is_pecking:
+            peck = abs(math.sin(self.run_cycle * 1.7))
+            painter.translate(10.0 * peck, 4.0 * peck)
+            painter.rotate(10.0 + 18.0 * peck)
+        else:
+            painter.rotate(14.0)
         self._draw_goose_upper_body(painter, sk, outline, is_running=True)
         painter.restore()
 

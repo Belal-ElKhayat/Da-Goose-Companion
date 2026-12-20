@@ -54,10 +54,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "instagram", "facebook", "netflix", "twitch",
         "9gag", "pinterest", "bilibili",
     ],
-    "doomscroll_boss_chase_enabled": False,  # opt-in: goose leaves chair & closes window
+    "doomscroll_boss_chase_enabled": False,  # opt-in: goose leaves chair & runs to the distraction window
+    "allow_window_close": False,  # explicit opt-in: rampage may send WM_CLOSE to the distraction window
     "doomscroll_rampage_delay_seconds": 60,
     "doomscroll_snooze_until": 0.0,
     "pause_in_fullscreen": True,
+    "roaming_mode": "near",  # "off" | "near" | "whole"
+    "roaming_activity": 65,  # 0-100: stroll frequency and waddle speed
     "last_x_position": None,
 }
 
@@ -167,6 +170,28 @@ class ConfigManager:
             pack = "default"
         if cfg.get("sound_pack") != pack:
             cfg["sound_pack"] = pack
+            changed = True
+
+        # Roaming / Boss Chase safety settings
+        roam_mode = str(cfg.get("roaming_mode", "near") or "near").strip().lower()
+        if roam_mode not in ("off", "near", "whole"):
+            roam_mode = "near"
+        if cfg.get("roaming_mode") != roam_mode:
+            cfg["roaming_mode"] = roam_mode
+            changed = True
+        try:
+            activity = int(cfg.get("roaming_activity", 65))
+        except (TypeError, ValueError):
+            activity = 65
+        activity = max(0, min(100, activity))
+        if cfg.get("roaming_activity") != activity:
+            cfg["roaming_activity"] = activity
+            changed = True
+        # Close permission must be an explicit boolean True; anything else
+        # (missing, string "false", legacy junk) fails closed to False.
+        allow_close = cfg.get("allow_window_close") is True
+        if cfg.get("allow_window_close") is not allow_close:
+            cfg["allow_window_close"] = allow_close
             changed = True
 
         if old_version != __version__ or cfg.get("version") != __version__:

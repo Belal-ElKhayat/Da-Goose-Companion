@@ -231,6 +231,16 @@ class SettingsDialog(QDialog):
         self.boss_delay_spin.setSingleStep(10)
         self.boss_delay_spin.setSuffix(" seconds")
         ds_form.addRow("Rampage After:", self.boss_delay_spin)
+        self.allow_close_cb = QCheckBox("Allow the goose to actually close the distraction window")
+        self.allow_close_cb.setToolTip(
+            "OFF (default): the goose only runs over, pecks and pesters the distracting window.\n"
+            "ON: after ~1.2s of pecking the goose may send a close request to THAT window only."
+        )
+        self.allow_close_cb.toggled.connect(self._sync_boss_controls)
+        ds_form.addRow(self.allow_close_cb)
+        self.allow_close_warn = QLabel("")
+        self.allow_close_warn.setWordWrap(True)
+        ds_form.addRow("", self.allow_close_warn)
         self.snooze_lbl = QLabel("")
         ds_form.addRow("Snooze:", self.snooze_lbl)
         self.clear_snooze_btn = QPushButton("Clear Snooze")
@@ -298,6 +308,32 @@ class SettingsDialog(QDialog):
         sl_row.addWidget(self.scale_lbl)
         look_form.addRow("Size:", sl_row)
         ap_l.addWidget(look_box)
+
+        roam_box = QGroupBox("Roaming & Movement")
+        roam_form = QFormLayout(roam_box)
+        roam_form.setSpacing(10)
+        self.roam_mode_combo = QComboBox()
+        self.roam_mode_combo.addItem("Stay on the chair (off)", "off")
+        self.roam_mode_combo.addItem("Near the chair (short strolls)", "near")
+        self.roam_mode_combo.addItem("Whole screen (taskbar patrol)", "whole")
+        self.roam_mode_combo.setToolTip(
+            "How far the goose may wander off its chair along the taskbar/floor line.\n"
+            "Roaming pauses while a fullscreen app is active or Windows is locked."
+        )
+        roam_form.addRow("Roaming:", self.roam_mode_combo)
+        roam_row = QHBoxLayout()
+        self.roam_activity_sl = QSlider(Qt.Orientation.Horizontal)
+        self.roam_activity_sl.setRange(0, 100)
+        self.roam_activity_sl.setToolTip("Higher = more frequent strolls and a faster waddle.")
+        self.roam_activity_lbl = QLabel("65%")
+        self.roam_activity_lbl.setMinimumWidth(42)
+        self.roam_activity_sl.valueChanged.connect(
+            lambda v: self.roam_activity_lbl.setText(f"{int(v)}%")
+        )
+        roam_row.addWidget(self.roam_activity_sl)
+        roam_row.addWidget(self.roam_activity_lbl)
+        roam_form.addRow("Activity:", roam_row)
+        ap_l.addWidget(roam_box)
 
         sound_box = QGroupBox("Sound")
         sound_form = QFormLayout(sound_box)
@@ -384,7 +420,21 @@ class SettingsDialog(QDialog):
             self.eye_btn.setText("👁️")
 
     def _sync_boss_controls(self):
-        self.boss_delay_spin.setEnabled(self.boss_cb.isChecked())
+        boss_on = self.boss_cb.isChecked()
+        self.boss_delay_spin.setEnabled(boss_on)
+        self.allow_close_cb.setEnabled(boss_on)
+        allow = boss_on and self.allow_close_cb.isChecked()
+        if allow:
+            self.allow_close_warn.setText(
+                "⚠️ The goose may send a close request to the distracting window after "
+                "pecking it. Unsaved work in that window could be lost."
+            )
+            self.allow_close_warn.setStyleSheet("color:#F6AD55; font-size:11px;")
+        else:
+            self.allow_close_warn.setText(
+                "Safe mode: the goose only pesters the distracting window and never closes it."
+            )
+            self.allow_close_warn.setStyleSheet("color:#718096; font-size:11px;")
 
     def _sync_sound_controls(self):
         enabled = self.sound_cb.isChecked()
@@ -501,6 +551,7 @@ class SettingsDialog(QDialog):
         self.doom_spin.setValue(int(c.get("doomscroll_threshold_minutes", 10)))
         self.boss_cb.setChecked(bool(c.get("doomscroll_boss_chase_enabled", False)))
         self.boss_delay_spin.setValue(int(c.get("doomscroll_rampage_delay_seconds", 60)))
+        self.allow_close_cb.setChecked(bool(c.get("allow_window_close", False)))
         self._sync_boss_controls()
         if c.is_doomscroll_snoozed():
             remaining = max(1, int((float(c.get("doomscroll_snooze_until", 0)) - __import__("time").time()) // 60) + 1)
@@ -522,6 +573,16 @@ class SettingsDialog(QDialog):
         scale = max(8, min(14, round(float(c.get("goose_scale", 1.0)) * 10)))
         self.scale_sl.setValue(scale)
         self.scale_lbl.setText(f"{scale * 10}%")
+
+        roam_mode = str(c.get("roaming_mode", "near") or "near").strip().lower()
+        roam_idx = self.roam_mode_combo.findData(roam_mode)
+        self.roam_mode_combo.setCurrentIndex(roam_idx if roam_idx >= 0 else 1)
+        try:
+            roam_activity = max(0, min(100, int(c.get("roaming_activity", 65))))
+        except (TypeError, ValueError):
+            roam_activity = 65
+        self.roam_activity_sl.setValue(roam_activity)
+        self.roam_activity_lbl.setText(f"{roam_activity}%")
 
         self.sound_cb.setChecked(c.get("sound_enabled", True))
         vol = max(0, min(100, round(float(c.get("sound_volume", 0.7)) * 100)))
@@ -572,10 +633,13 @@ class SettingsDialog(QDialog):
             "doomscroll_threshold_minutes": self.doom_spin.value(),
             "doomscroll_boss_chase_enabled": self.boss_cb.isChecked(),
             "doomscroll_rampage_delay_seconds": self.boss_delay_spin.value(),
+            "allow_window_close": bool(self.allow_close_cb.isChecked()),
             "doomscroll_keywords": keywords,
             "doomscroll_allowlist": allowlist,
             "doomscroll_keyword_thresholds": thresholds,
             "pause_in_fullscreen": self.fullscreen_cb.isChecked(),
+            "roaming_mode": self.roam_mode_combo.currentData() or "near",
+            "roaming_activity": int(self.roam_activity_sl.value()),
             "goose_skin": self.skin_combo.currentData(),
             "chair_enabled": self.chair_cb.isChecked(),
             "goose_scale": round(self.scale_sl.value() / 10.0, 1),

@@ -18,6 +18,9 @@ def test_defaults_are_deep_copied(tmp_path):
     assert DEFAULT_CONFIG["doomscroll_boss_chase_enabled"] is False
     assert DEFAULT_CONFIG["tray_notifications"] is False
     assert DEFAULT_CONFIG["sound_pack"] == "default"
+    assert DEFAULT_CONFIG["roaming_mode"] == "near"
+    assert DEFAULT_CONFIG["roaming_activity"] == 65
+    assert DEFAULT_CONFIG["allow_window_close"] is False
 
 
 def test_save_load_roundtrip_atomic(tmp_path):
@@ -72,6 +75,25 @@ def test_legacy_migration(tmp_path):
     assert "legacy-secret-key" not in raw
     assert "gemini_api_key" not in json.loads(raw)
     assert cfg.get("gemini_api_key_enc")
+
+
+def test_roaming_config_migration_clamps_and_close_permission_fails_closed(tmp_path):
+    cases = [
+        ({"roaming_mode": "WEIRD", "roaming_activity": 500, "allow_window_close": "false"}, "near", 100, False),
+        ({"roaming_mode": " OFF ", "roaming_activity": -5}, "off", 0, False),
+        ({"roaming_mode": "whole", "roaming_activity": "abc", "allow_window_close": True}, "whole", 65, True),
+        ({"roaming_mode": None, "roaming_activity": None, "allow_window_close": 1}, "near", 65, False),
+    ]
+    for i, (raw, mode, activity, allow_close) in enumerate(cases):
+        d = tmp_path / f"c{i}"
+        d.mkdir()
+        (d / "config.json").write_text(json.dumps(raw), encoding="utf-8")
+        cfg = ConfigManager(d)
+        assert cfg.get("roaming_mode") == mode
+        assert cfg.get("roaming_activity") == activity
+        assert cfg.get("allow_window_close") is allow_close
+        # Migration result is persisted and reloads identically.
+        assert ConfigManager(d).get("roaming_mode") == mode
 
 
 def test_sound_pack_config_migration_clamps_and_preserves_user(tmp_path):

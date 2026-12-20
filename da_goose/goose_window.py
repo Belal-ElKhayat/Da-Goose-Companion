@@ -8,11 +8,12 @@ Features:
 """
 
 import logging
+import math
 import os
 import random
 import time
 
-from PyQt6.QtCore import QPoint, QRectF, Qt, QTimer, QUrl
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -25,6 +26,7 @@ from PyQt6.QtGui import (
     QMouseEvent,
     QPainter,
     QPixmap,
+    QRegion,
 )
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
@@ -35,15 +37,67 @@ from .constants import AI_CONSENT_VERSION
 from .dialogs import AboutDialog
 from .goose_painter import SKINS, GoosePainter
 from .logging_setup import open_log_folder
+from .roaming import (
+    RAMPAGE_SPEED,
+    RETURN_SPEED,
+    SPRINT_SPEED,
+    STEAL_SPEED,
+    RoamMachine,
+    RoamState,
+    RoamTrack,
+    RoamTrigger,
+    activity_interval_range,
+    advance_toward,
+    bounds_for_mode,
+    choose_steal_target,
+    compute_roam_track,
+    facing_for_delta,
+    point_in_any_rect,
+    walk_speed,
+)
 from .settings_dialog import SettingsDialog
 from .sound_bank import SoundBank
 from .sound_effects import SoundFX
 from .speech_bubble import SpeechBubble
 from .updater import UpdateCheckWorker
-from .win_utils import SystemEventFilter, compute_anchor, get_taskbar_info
+from .win_utils import (
+    IS_WINDOWS,
+    ClickThroughFilter,
+    SystemEventFilter,
+    TaskbarInfo,
+    get_taskbar_info,
+)
 from .window_monitor import ForegroundInfo, WindowMonitorWorker
 
 log = logging.getLogger("da_goose.window")
+
+# Overlay geometry in design units (scaled by goose_scale when painting).
+DESIGN_GOOSE_RECT = QRectF(85.0, 125.0, 150.0, 145.0)
+DESIGN_GROUND_X = 160.0
+DESIGN_GROUND_Y = 266.0
+BUBBLE_W = 300
+BUBBLE_H = 130
+
+ROAM_QUIPS = [
+    "Just stretching my webbed feet. Honk!",
+    "Taskbar patrol! Everything looks suspiciously tidy.",
+    "Waddle waddle... oh, hi human! 🪿",
+    "Checking the perimeter for stray breadcrumbs.",
+    "A brisk stroll along the taskbar. Very aerodynamic.",
+]
+
+SPRINT_QUIPS = [
+    "ZOOM! Goose sprint mode engaged! 💨",
+    "WHEEEEE! Watch the feathers fly!",
+    "Cardio honk! WHAACK!",
+]
+
+STEAL_TAUNTS = [
+    "Nyeh heh heh! Your {item} is mine now! 🪿",
+    "Can't catch me! I've got your {item}!",
+    "Finders keepers, human! This {item} is evidence now.",
+    "*shakes {item} triumphantly* WHAACK!",
+]
 
 IDLE_QUIPS = [
     "Honk! Just keeping your taskbar warm and aerodynamic.",
@@ -329,8 +383,14 @@ class GooseWindow(QWidget):
         self._hidden_by_user = False
         self._hidden_for_fullscreen = False
 
-        # Frameless, tool window, translucent background
-        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        # Borderless, translucent, always-on-top full-monitor overlay.  Empty
+        # areas are click-through via ClickThroughFilter; WindowDoesNotAcceptFocus
+        # keeps keyboard focus on whatever the user is actually working on.
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
         if self.cfg.get("always_on_top", True):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
@@ -338,17 +398,29 @@ class GooseWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowTitle(APP_NAME)
 
-        self.resize(320, 270)
-
         # Master Vector Painter Engine
         self.painter_engine = GoosePainter(skin_key=self.cfg.get("goose_skin", "classic"))
         self.painter_engine.on_idle_action_started = self._on_idle_action_speech
 
         # Speech bubble
         self.speech_bubble = SpeechBubble(self)
-        self.speech_bubble.setGeometry(10, 10, 300, 130)
+        self.speech_bubble.setGeometry(10, 10, BUBBLE_W, BUBBLE_H)
         self.speech_bubble.text_typing_finished.connect(self._on_speech_finished)
         self.speech_bubble.bubble_dismissed.connect(self._on_bubble_dismissed)
+
+        # Full-work-area transparent overlay state.  The overlay covers the
+        # current monitor; empty areas are click-through via ClickThroughFilter.
+        self._scale = 1.0
+        self._stage_w = 320
+        self._stage_h = 270
+        self._home_local = QPointF(0.0, 0.0)
+        self._track: RoamTrack | None = None
+        self._screen = None
+        self._taskbar: TaskbarInfo | None = None
+        self._anchoring = False
+        self._click_filter: ClickThroughFilter | None = None
+        self._last_anchor_offscreen = False
+        self._last_mask_key: tuple[tuple[int, int, int, int], ...] | None = None
 
         # Drag & Physics
         self._is_dragging = False
@@ -363,18 +435,29 @@ class GooseWindow(QWidget):
         # Rapid Click Rage Combo
         self._click_timestamps: list[float] = []
 
+        # Roaming state machine & navigation
+        self._roam = RoamMachine()
+        self._roam_x = 0.0
+        self._roam_target_x = 0.0
+        self._roam_pause_until = 0.0
+        self._next_roam_time = time.time() + 25.0
+        self._steal_target_x = 0.0
+        self._theft_pause_until = 0.0
+        self._chase_target_x = 0.0
+        self._chase_target_info: ForegroundInfo | None = None
+        self._chase_attack_started = 0.0
+        self._last_peck_honk = 0.0
+        self._last_anim_tick = time.time()
+        self._pending_nap = False
+
         # Doomscroll Escalation & Rampage Chase State
         self._doomscroll_active = False
         self._doomscroll_start_time = 0.0
         self._doomscroll_last_warning_time = 0.0
         self._doomscroll_target_site = ""
         self._rampage_active = False
-        self._rampage_speed = 7.0
-        self._rampage_direction = 1.0
         self._rampage_start_time = 0.0
         self._rampage_close_attempted = False
-        self._theft_direction = 1.0
-        self._theft_speed = 5.5
 
         # Inactivity & Sleep
         self._last_interaction = time.time()
@@ -420,6 +503,8 @@ class GooseWindow(QWidget):
 
         self._apply_scale_layout()
         self._anchor(prefer_cursor=True)
+        self._install_click_through()
+        self._schedule_next_roam()
         self._apply_pause_state()
         QTimer.singleShot(1000, self._greet)
 
@@ -545,7 +630,7 @@ class GooseWindow(QWidget):
             self._hidden_by_user = False
             self._hidden_for_fullscreen = False
             self.show()
-            self._anchor()
+            self._reanchor_here()
         self._apply_pause_state()
 
     def _on_tray_activated(self, reason):
@@ -565,8 +650,22 @@ class GooseWindow(QWidget):
             screen = QGuiApplication.screenAt(QCursor.pos())
             if screen is not None:
                 return screen
-        center = self.frameGeometry().center()
-        screen = QGuiApplication.screenAt(center)
+        if self._screen is not None:
+            try:
+                if self._screen in QGuiApplication.screens():
+                    return self._screen
+            except Exception:
+                log.debug("Could not enumerate screens", exc_info=True)
+        probe = self.mapToGlobal(
+            QPoint(
+                int(round(self._home_local.x() + self._stage_w / 2.0)),
+                int(round(self._home_local.y() + self._stage_h / 2.0)),
+            )
+        )
+        screen = QGuiApplication.screenAt(probe)
+        if screen is not None:
+            return screen
+        screen = QGuiApplication.screenAt(self.geometry().center())
         if screen is not None:
             return screen
         screen = QGuiApplication.screenAt(QCursor.pos())
@@ -583,32 +682,57 @@ class GooseWindow(QWidget):
         except Exception:
             log.debug("Could not connect screen signals", exc_info=True)
 
+    def _reanchor_here(self, *, prefer_cursor: bool = False):
+        """Re-fit the overlay while keeping the home stage at its current x."""
+        prev_left = self._home_screen_x() if self._track is not None else None
+        self._anchor(preserve_x=prev_left, prefer_cursor=prefer_cursor)
+
     def _on_screen_changed(self):
-        if not self._is_dragging:
-            self._anchor()
+        if self._anchoring or self._is_dragging:
+            return
+        self._reanchor_here()
+        self._recover_after_layout_change()
+
+    def _stage_scale(self) -> float:
+        try:
+            return max(0.8, min(1.4, float(self.cfg.get("goose_scale", 1.0))))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _stage_size(self) -> tuple[int, int]:
+        scale = self._stage_scale()
+        return max(240, int(round(320 * scale))), max(200, int(round(270 * scale)))
+
+    def _home_screen_x(self) -> int:
+        return int(round(self.x() + self._home_local.x()))
 
     def _apply_scale_layout(self):
-        """Resize window and bubble to match the configured goose scale."""
+        """Update the virtual stage size and re-anchor without resizing the overlay."""
+        prev_left = self._home_screen_x() if self._track is not None else None
+        self._scale = self._stage_scale()
+        self._stage_w, self._stage_h = self._stage_size()
+        if self._track is not None:
+            self._anchor(preserve_x=prev_left)
+        else:
+            self._position_bubble()
+            self._refresh_hit_mask()
+            self.update()
+
+    def _roaming_mode(self) -> str:
+        mode = str(self.cfg.get("roaming_mode", "near") or "near").strip().lower()
+        return mode if mode in ("off", "near", "whole") else "near"
+
+    def _roaming_activity(self) -> int:
         try:
-            scale = max(0.8, min(1.4, float(self.cfg.get("goose_scale", 1.0))))
+            return max(0, min(100, int(self.cfg.get("roaming_activity", 65))))
         except (TypeError, ValueError):
-            scale = 1.0
-        width = max(240, int(round(320 * max(0.85, scale))))
-        height = max(200, int(round(270 * max(0.85, scale))))
-        if self.width() != width or self.height() != height:
-            old_x, old_y = self.x(), self.y()
-            self.resize(width, height)
-            self.move(old_x, old_y)
-        self.speech_bubble.setGeometry(10, 8, max(160, width - 20), 125)
-        self.update()
+            return 65
 
     def _anchor(self, preserve_x: int | None = None, *, prefer_cursor: bool = False):
+        """Fit the overlay to the current monitor and anchor the home chair."""
         screen = self._current_screen(prefer_cursor=prefer_cursor)
         if not screen:
             return
-        avail = screen.availableGeometry()
-        geo = screen.geometry()
-        taskbar = get_taskbar_info()
 
         if preserve_x is not None:
             saved_x: int | None = int(preserve_x)
@@ -618,21 +742,318 @@ class GooseWindow(QWidget):
                 saved_x = int(saved) if saved is not None else None
             except (TypeError, ValueError):
                 saved_x = None
+        self._apply_track(screen, saved_x, refresh_taskbar=True)
 
-        tx, ty = compute_anchor(
+    def _apply_track(
+        self,
+        screen,
+        stage_x: int | None,
+        *,
+        refresh_taskbar: bool = False,
+    ) -> bool:
+        """Cover ``screen`` with the overlay and place the home stage at ``stage_x``.
+
+        Returns True when an off-chair goose or its target was outside the new
+        work area before being clamped (used to send it home after a monitor or
+        resolution change).
+        """
+        geo = screen.geometry()
+        avail = screen.availableGeometry()
+        if refresh_taskbar or self._taskbar is None or screen != self._screen:
+            taskbar = get_taskbar_info()
+        else:
+            taskbar = self._taskbar
+        self._scale = self._stage_scale()
+        self._stage_w, self._stage_h = self._stage_size()
+
+        track = compute_roam_track(
             geo.x(),
             geo.y(),
             avail.x(),
             avail.y(),
             avail.x() + avail.width(),
             avail.y() + avail.height(),
-            self.width(),
-            self.height(),
+            self._stage_w,
+            self._stage_h,
             taskbar,
-            saved_x,
+            stage_x,
+            self._roaming_mode(),
         )
-        self.move(tx, ty)
-        self._target_x = float(tx)
+        self._screen = screen
+        self._taskbar = taskbar
+        self._track = track
+        self._anchoring = True
+        try:
+            if self.geometry() != geo:
+                self.setGeometry(geo)
+        finally:
+            self._anchoring = False
+        self._home_local = QPointF(
+            float(track.stage_left - geo.x()), float(track.stage_top - geo.y())
+        )
+        self._target_x = float(track.stage_left)
+
+        was_outside = False
+        if self._roam.off_chair:
+            lo = min(track.work_min_x, track.home_x)
+            hi = max(track.work_max_x, track.home_x)
+            probes = [self._roam_x, self._roam_target_x]
+            if self._roam.state == RoamState.CARRYING:
+                probes.append(self._steal_target_x)
+            if self._roam.state in (RoamState.RUNNING, RoamState.CHASING):
+                probes.append(self._chase_target_x)
+            for value in probes:
+                if value < lo or value > hi or value < geo.left() or value > geo.right():
+                    was_outside = True
+                    break
+            self._roam_x = self._clamp_roam_x(self._roam_x)
+            self._roam_target_x = self._clamp_roam_x(self._roam_target_x)
+            self._chase_target_x = self._clamp_roam_x(self._chase_target_x)
+            self._steal_target_x = self._clamp_roam_x(self._steal_target_x)
+        self._last_anchor_offscreen = was_outside
+        self._sync_painter_offset()
+        self._position_bubble()
+        self._refresh_hit_mask()
+        self.update()
+        return was_outside
+
+    # ------------------------------------------------------------------
+    # CLICK-THROUGH OVERLAY
+    # ------------------------------------------------------------------
+    def _install_click_through(self):
+        self._click_filter = None
+        app = QApplication.instance()
+        if app is not None and IS_WINDOWS:
+            try:
+                event_filter = ClickThroughFilter(self)
+                app.installNativeEventFilter(event_filter)
+                self._click_filter = event_filter
+            except Exception:
+                log.exception("Could not install click-through filter; using a window mask fallback")
+        self._refresh_hit_mask()
+
+    def _remove_click_through(self):
+        if self._click_filter is None:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.removeNativeEventFilter(self._click_filter)
+            except Exception:
+                log.debug("Could not remove click-through filter", exc_info=True)
+        self._click_filter = None
+
+    def _home_ground_local(self) -> tuple[float, float]:
+        s = self._scale
+        return (
+            self._home_local.x() + DESIGN_GROUND_X * s,
+            self._home_local.y() + DESIGN_GROUND_Y * s,
+        )
+
+    def _home_hit_rect_local(self) -> tuple[float, float, float, float]:
+        s = self._scale
+        gx, gy = self._home_ground_local()
+        return (gx - 60.0 * s, gy - 195.0 * s, 130.0 * s, 220.0 * s)
+
+    def _is_home_hit_local(self, x: float, y: float) -> bool:
+        return point_in_any_rect(x, y, [self._home_hit_rect_local()])
+
+    def _guard_badge_text(self) -> str:
+        if self.monitor is None:
+            return ""
+        try:
+            snoozed = self.monitor.is_snoozed()
+        except Exception:
+            snoozed = False
+        if snoozed:
+            try:
+                mins = self.monitor.snooze_remaining_minutes()
+            except Exception:
+                mins = 0
+            return f"Guard snoozed ({mins}m)"
+        if self._doomscroll_active:
+            return "GUARD ACTIVE"
+        return ""
+
+    def _hit_rects(self) -> list[tuple[float, float, float, float]]:
+        """Overlay-local rectangles that are painted / receive mouse input.
+
+        These rectangles drive the window mask, which is also what makes the
+        rest of the full-monitor overlay reliably click-through to other
+        processes on Windows.  Keep them padded around every painted element
+        (home stage, roaming goose, bubble shadow, guard badge) so nothing is
+        clipped.
+        """
+        s = self._scale
+        pe = self.painter_engine
+        rects: list[tuple[float, float, float, float]] = []
+        # Home stage (chair + seated goose).  Keep a tight rect normally and
+        # widen it while wide props/animations (goslings, sneeze, crumbs, ...)
+        # are on screen so the mask never clips painted pixels.
+        hx, hy = self._home_local.x(), self._home_local.y()
+        wide = bool(
+            pe.current_idle_action
+            or pe.goslings_active
+            or pe.honk_bomb_active
+            or pe.is_super_rage
+            or pe.is_dj_mode
+            or pe.active_crumbs
+        )
+        if wide:
+            rects.append((hx + 6.0 * s, hy + 42.0 * s, 314.0 * s, 252.0 * s))
+        else:
+            rects.append((hx + 95.0 * s, hy + 55.0 * s, 155.0 * s, 231.0 * s))
+        # Off-chair/sprinting goose (measured: runs reach ~109 design units
+        # either side of the ground point and 15 below it, incl. stolen item).
+        if self._roam.off_chair:
+            gx, gy = self._goose_ground_local()
+            rects.append((gx - 118.0 * s, gy - 162.0 * s, 262.0 * s, 196.0 * s))
+        # Maximum Overdrive draws laser eyes far to the goose's right.
+        if pe.is_super_rage:
+            gx, gy = self._goose_ground_local()
+            rects.append((gx - 70.0 * s, gy - 155.0 * s, 600.0 * s, 195.0 * s))
+        if self.speech_bubble.is_bubble_visible:
+            g = self.speech_bubble.geometry()
+            rects.append(
+                (
+                    float(g.x() - 8),
+                    float(g.y() - 8),
+                    float(g.width() + 16),
+                    float(g.height() + 16),
+                )
+            )
+        if self._guard_badge_text():
+            rects.append((2.0, 0.0, 260.0, 32.0))
+        return rects
+
+    def _is_hit_local(self, x: float, y: float) -> bool:
+        return point_in_any_rect(x, y, self._hit_rects())
+
+    def _is_hit_global(self, global_x: int, global_y: int) -> bool:
+        """Used by ClickThroughFilter to decide if a screen point hits the goose."""
+        local = self.mapFromGlobal(QPoint(int(global_x), int(global_y)))
+        return self._is_hit_local(float(local.x()), float(local.y()))
+
+    def _refresh_hit_mask(self):
+        """Apply the click-through window mask, updating only when changed."""
+        key_rects: list[tuple[int, int, int, int]] = []
+        for rx, ry, rw, rh in self._hit_rects():
+            x = int(math.floor(rx))
+            y = int(math.floor(ry))
+            w = max(1, int(math.ceil(rx + rw)) - x)
+            h = max(1, int(math.ceil(ry + rh)) - y)
+            key_rects.append((x, y, w, h))
+        key = tuple(key_rects)
+        if key == self._last_mask_key:
+            return
+        self._last_mask_key = key
+        region = QRegion()
+        for x, y, w, h in key_rects:
+            region = region.united(QRegion(x, y, w, h))
+        try:
+            self.setMask(region)
+        except Exception:
+            log.debug("Could not apply click-through hit mask", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # ROAMING NAVIGATION HELPERS
+    # ------------------------------------------------------------------
+    def _home_ground_x(self) -> float:
+        if self._track is not None:
+            return self._track.home_x
+        return float(self.x() + self._home_local.x() + self._stage_w / 2.0)
+
+    def _goose_ground_local(self) -> tuple[float, float]:
+        gy = self._home_local.y() + DESIGN_GROUND_Y * self._scale
+        if self._roam.off_chair:
+            return self._roam_x - self.x(), gy
+        return self._home_local.x() + DESIGN_GROUND_X * self._scale, gy
+
+    def _clamp_roam_x(self, x: float) -> float:
+        if self._track is None:
+            return float(x)
+        lo = min(self._track.work_min_x, self._track.home_x)
+        hi = max(self._track.work_max_x, self._track.home_x)
+        return max(lo, min(hi, float(x)))
+
+    def _steal_bounds(self) -> tuple[float, float]:
+        if self._track is None:
+            home = self._home_ground_x()
+            return home, home
+        track = self._track
+        mode = self._roaming_mode()
+        if mode == "off":
+            mode = "near"
+        return bounds_for_mode(mode, track.home_x, track.work_min_x, track.work_max_x)
+
+    def _sync_painter_offset(self):
+        """Mirror the roaming position into the painter's off-chair offset."""
+        pe = self.painter_engine
+        pe.is_off_chair = self._roam.off_chair
+        if not pe.is_off_chair:
+            pe.goose_off_x = 0.0
+            pe.goose_off_y = 0.0
+            pe.is_pecking = False
+            return
+        scale = max(0.1, self._scale)
+        pe.goose_off_x = (self._roam_x - self._home_ground_x()) / scale
+        pe.goose_off_y = 0.0
+
+    def _face_target(self, target_x: float):
+        direction = facing_for_delta(target_x - self._roam_x)
+        if direction:
+            self.painter_engine.sprint_dir = direction
+
+    def _schedule_next_roam(self, now: float | None = None):
+        now = time.time() if now is None else now
+        if self._roaming_mode() == "off" or self._roaming_activity() <= 0:
+            self._next_roam_time = now + 9999.0
+            return
+        low, high = activity_interval_range(self._roaming_activity())
+        self._next_roam_time = now + random.uniform(low, high)
+
+    def _recover_after_layout_change(self):
+        """Return a roaming goose home if a monitor/DPI change left it off-screen."""
+        if not self._roam.off_chair or self._track is None:
+            return
+        off = self._last_anchor_offscreen
+        track = self._track
+        geo = self._screen.geometry() if self._screen is not None else None
+        lo = min(track.work_min_x, track.home_x)
+        hi = max(track.work_max_x, track.home_x)
+        if self._roam_x < lo or self._roam_x > hi or self._roam_target_x < lo or self._roam_target_x > hi:
+            off = True
+        if geo is not None and (self._roam_x < geo.left() or self._roam_x > geo.right()):
+            off = True
+        if off:
+            self._send_home(trigger=RoamTrigger.INTERRUPT, cancel_rampage=True)
+        self._sync_painter_offset()
+        self._refresh_hit_mask()
+
+    def _position_bubble(self):
+        """Keep the speech bubble tail pointing at the goose's head."""
+        bubble = getattr(self, "speech_bubble", None)
+        if bubble is None:
+            return
+        scale = self._scale
+        gx, gy = self._goose_ground_local()
+        if self.painter_engine.is_off_chair:
+            facing = self.painter_engine.sprint_dir or 1.0
+            head_x = gx + 26.0 * scale * facing
+        else:
+            head_x = gx + 16.0 * scale
+        head_top = gy - 122.0 * scale
+        tip_x = head_x
+        tip_y = head_top - 8.0
+        x = int(round(tip_x - 0.6 * BUBBLE_W))
+        y = int(round(tip_y - (BUBBLE_H - 4)))
+        max_x = max(8, self.width() - BUBBLE_W - 8)
+        max_y = max(8, self.height() - BUBBLE_H - 8)
+        x = max(8, min(max_x, x))
+        y = max(8, min(max_y, y))
+        target = QRect(x, y, BUBBLE_W, BUBBLE_H)
+        if bubble.geometry() != target:
+            bubble.setGeometry(target)
 
     # ------------------------------------------------------------------
     # PAUSE / SYSTEM EVENTS (fullscreen, lock, suspend, RDP, hidden)
@@ -675,7 +1096,7 @@ class GooseWindow(QWidget):
         self._system_paused = False
         self._apply_pause_state()
         if self.isVisible():
-            self._anchor()
+            self._reanchor_here()
         self._touch()
 
     def _on_fullscreen_changed(self, active: bool):
@@ -692,7 +1113,7 @@ class GooseWindow(QWidget):
                 self._hidden_for_fullscreen = False
                 if not self._hidden_by_user:
                     self.show()
-                    self._anchor()
+                    self._reanchor_here()
         self._apply_pause_state()
 
     def _is_paused(self) -> bool:
@@ -734,15 +1155,22 @@ class GooseWindow(QWidget):
         if self._is_paused():
             return
         now = time.time()
+        dt = max(0.01, min(0.12, now - self._last_anim_tick))
+        self._last_anim_tick = now
 
-        # Inactivity Sleep check
-        if not self._manually_sleeping and self.painter_engine.expression not in ("talking", "judging"):
-            if now - self._last_interaction > self._sleep_threshold:
-                if self.painter_engine.expression != "sleeping":
-                    self.painter_engine.set_expression("sleeping")
+        # Inactivity sleep check (only while sitting on the chair)
+        if (
+            self._roam.state == RoamState.HOME_ON_CHAIR
+            and not self._manually_sleeping
+            and self.painter_engine.expression not in ("talking", "judging")
+            and now - self._last_interaction > self._sleep_threshold
+            and self.painter_engine.expression != "sleeping"
+        ):
+            self.painter_engine.set_expression("sleeping")
+            self._roam.trigger(RoamTrigger.NAP)
 
         # Slow the render loop while sleeping (idle performance), full speed when awake.
-        sleeping = self.painter_engine.expression == "sleeping"
+        sleeping = self._roam.state == RoamState.SLEEPING or self.painter_engine.expression == "sleeping"
         desired_interval = 90 if sleeping else 28
         if self.anim_timer.interval() != desired_interval:
             self.anim_timer.setInterval(desired_interval)
@@ -751,91 +1179,355 @@ class GooseWindow(QWidget):
         if not self._is_dragging and abs(self.painter_engine.tilt_angle) > 0.1:
             self.painter_engine.tilt_angle *= 0.88
 
-        # --------------------------------------------------------------
-        # DOOMSCROLL ESCALATION & RAMPAGE CHASE SYSTEM
-        # --------------------------------------------------------------
-        if self.painter_engine.stolen_item is not None and not self._rampage_active:
-            self.painter_engine.goose_off_x += self._theft_speed * self._theft_direction
-            self.painter_engine.sprint_dir = self._theft_direction
-            if self.painter_engine.goose_off_x > 105.0:
-                self.painter_engine.goose_off_x = 105.0
-                self._theft_direction = -1.0
-            elif self.painter_engine.goose_off_x < -105.0:
-                self.painter_engine.goose_off_x = -105.0
-                self._theft_direction = 1.0
+        self._update_doomscroll(now)
+        self._step_roaming(now, dt)
+        self._sync_painter_offset()
+        if self.speech_bubble.is_bubble_visible:
+            self._position_bubble()
+        self._refresh_hit_mask()
 
-        if self._doomscroll_active:
-            elapsed = now - self._doomscroll_start_time
-            boss_chase = bool(self.cfg.get("doomscroll_boss_chase_enabled", False))
-            try:
-                rampage_delay = max(10.0, float(self.cfg.get("doomscroll_rampage_delay_seconds", 60)))
-            except (TypeError, ValueError):
-                rampage_delay = 60.0
-
-            # Phase 1: Angry "WHAACK! WACK!" every 20 seconds
-            if not boss_chase or elapsed < rampage_delay:
-                if now - self._doomscroll_last_warning_time >= 20.0:
-                    self._doomscroll_last_warning_time = now
-                    SoundFX.play_scold()
-                    self.painter_engine.spin_chair(30.0)
-                    if boss_chase:
-                        remaining_secs = max(0, int(rampage_delay - elapsed))
-                        message = (
-                            f"WHAACK WACK! Doomscrolling {self._doomscroll_target_site}! "
-                            f"{remaining_secs}s before I get off the chair and close it! 🪿"
-                        )
-                    else:
-                        message = (
-                            f"WHAACK WACK! Doomscrolling {self._doomscroll_target_site}! "
-                            f"Close that tab before I lose my patience! 🪿"
-                        )
-                    self.say(message, duration_sec=7.0)
-            # Phase 2 (opt-in): RAMPAGE! Goose hops off the chair and runs to close the window!
-            else:
-                if not self._rampage_active:
-                    self._rampage_active = True
-                    self._rampage_start_time = now
-                    self._rampage_close_attempted = False
-                    self.painter_engine.is_off_chair = True
-                    SoundFX.play_scold()
-                    self.say("THAT'S IT! GETTING OFF THE CHAIR! CLICK ME TO STOP ME! 🪿💨", duration_sec=8.0)
-                    self._notify(
-                        "GOOSE RAMPAGE! 🪿",
-                        "Da Goose hopped off the chair to click close on your doomscroll window! Catch it!",
-                        QSystemTrayIcon.MessageIcon.Warning,
-                        4000,
-                    )
-
-                # Move goose across taskbar
-                self.painter_engine.goose_off_x += self._rampage_speed * self._rampage_direction
-                # Boundary turn
-                if self.painter_engine.goose_off_x > 90.0:
-                    self._rampage_direction = -1.0
-                    self.painter_engine.sprint_dir = -1.0
-                    SoundFX.play_rampage()
-                elif self.painter_engine.goose_off_x < -90.0:
-                    self._rampage_direction = 1.0
-                    self.painter_engine.sprint_dir = 1.0
-                    SoundFX.play_rampage()
-
-                if not self._rampage_close_attempted and now - self._rampage_start_time >= 4.0:
-                    self._rampage_close_attempted = True
-                    closed = self.monitor.close_active_window()
-                    if closed:
-                        self.say("TOO SLOW! Window closed! You can stop me next time! 🪿", duration_sec=6.0)
-                        QTimer.singleShot(1500, self._return_rampaging_goose)
-
-        self.painter_engine.update_animation(dt=self.anim_timer.interval() / 1000.0)
+        self.painter_engine.update_animation(dt=dt)
         self.update()
+
+    # ------------------------------------------------------------------
+    # DOOMSCROLL ESCALATION & RAMPAGE CHASE
+    # ------------------------------------------------------------------
+    def _rampage_delay_secs(self) -> float:
+        try:
+            return max(10.0, float(self.cfg.get("doomscroll_rampage_delay_seconds", 60)))
+        except (TypeError, ValueError):
+            return 60.0
+
+    def _boss_chase_enabled(self) -> bool:
+        return bool(self.cfg.get("doomscroll_boss_chase_enabled", False))
+
+    def _close_windows_allowed(self) -> bool:
+        return bool(self.cfg.get("allow_window_close", False))
+
+    def _pester_duration_secs(self) -> float:
+        return 4.5 if self._close_windows_allowed() else 6.5
+
+    def _update_doomscroll(self, now: float):
+        if not self._doomscroll_active:
+            return
+        elapsed = now - self._doomscroll_start_time
+        boss_chase = self._boss_chase_enabled()
+        rampage_delay = self._rampage_delay_secs()
+
+        if boss_chase and elapsed >= rampage_delay:
+            if not self._rampage_active:
+                self._begin_rampage(now)
+            return
+
+        # Phase 1: Angry "WHAACK! WACK!" every 20 seconds
+        if now - self._doomscroll_last_warning_time >= 20.0:
+            self._doomscroll_last_warning_time = now
+            SoundFX.play_scold()
+            self.painter_engine.spin_chair(30.0)
+            if boss_chase:
+                remaining_secs = max(0, int(rampage_delay - elapsed))
+                message = (
+                    f"WHAACK WACK! Doomscrolling {self._doomscroll_target_site}! "
+                    f"{remaining_secs}s before I get off this chair! 🪿"
+                )
+            else:
+                message = (
+                    f"WHAACK WACK! Doomscrolling {self._doomscroll_target_site}! "
+                    f"Close that tab before I lose my patience! 🪿"
+                )
+            self.say(message, duration_sec=7.0)
+
+    def _rampage_target_x(self) -> float:
+        info = self._chase_target_info
+        if info is not None and info.has_rect:
+            cx = (float(info.left) + float(info.right)) / 2.0
+        else:
+            cx = self._home_ground_x() + 220.0
+        return self._clamp_roam_x(cx)
+
+    def _begin_rampage(self, now: float) -> bool:
+        state = self._roam.state
+        if state in (RoamState.CARRYING, RoamState.CHASING):
+            return False
+        if state == RoamState.SLEEPING:
+            self._manually_sleeping = False
+            self.painter_engine.set_expression("idle")
+            self._roam.trigger(RoamTrigger.WAKE)
+            state = self._roam.state
+        if state == RoamState.HOME_ON_CHAIR:
+            if self._roam.trigger(RoamTrigger.START_CHASE) != RoamState.RUNNING:
+                return False
+            self._roam_x = self._home_ground_x()
+        elif state in (RoamState.WALKING, RoamState.RETURNING):
+            if self._roam.trigger(RoamTrigger.START_CHASE) != RoamState.RUNNING:
+                return False
+        elif state != RoamState.RUNNING:
+            return False
+        self._rampage_active = True
+        self._rampage_start_time = now
+        self._rampage_close_attempted = False
+        self._chase_attack_started = 0.0
+        self._last_peck_honk = 0.0
+        self._chase_target_x = self._rampage_target_x()
+        self._roam_target_x = self._chase_target_x
+        self._roam_pause_until = 0.0
+        self._theft_pause_until = 0.0
+        self.painter_engine.is_pecking = False
+        self._face_target(self._chase_target_x)
+        self._sync_painter_offset()
+        SoundFX.play_scold()
+        self.say("THAT'S IT! GETTING OFF THE CHAIR! CLICK ME TO STOP ME! 🪿💨", duration_sec=8.0)
+        self._notify(
+            "GOOSE RAMPAGE! 🪿",
+            "Da Goose hopped off the chair to chase your doomscroll window! Catch it!",
+            QSystemTrayIcon.MessageIcon.Warning,
+            4000,
+        )
+        return True
+
+    # ------------------------------------------------------------------
+    # ROAMING UPDATE LOOP
+    # ------------------------------------------------------------------
+    def _can_start_wander(self, now: float) -> bool:
+        if self._roaming_mode() == "off" or self._roaming_activity() <= 0:
+            return False
+        if self._rampage_active or self._doomscroll_active or self._is_dragging:
+            return False
+        if self.painter_engine.expression != "idle":
+            return False
+        if self.speech_bubble.is_bubble_visible:
+            return False
+        return now >= self._next_roam_time
+
+    def _start_wander(self, now: float):
+        if self._track is None:
+            self._schedule_next_roam(now)
+            return
+        home = self._home_ground_x()
+        low, high = self._track.min_x, self._track.max_x
+        if high - low < 40.0:
+            self._schedule_next_roam(now)
+            return
+        sides: list[tuple[float, float]] = []
+        if home - low >= 50.0:
+            sides.append((low, home - 50.0))
+        if high - home >= 50.0:
+            sides.append((home + 50.0, high))
+        if not sides:
+            self._schedule_next_roam(now)
+            return
+        a, b = random.choice(sides)
+        target = random.uniform(a, b)
+        sprint = random.random() < 0.18
+        trigger = RoamTrigger.SPRINT if sprint else RoamTrigger.WANDER
+        if self._roam.trigger(trigger) not in (RoamState.RUNNING, RoamState.WALKING):
+            self._schedule_next_roam(now)
+            return
+        self._roam_x = home
+        self._roam_target_x = target
+        self._roam_pause_until = 0.0
+        self.painter_engine.is_pecking = False
+        self._face_target(target)
+        self._sync_painter_offset()
+
+    def _arrive_home(self):
+        if self._roam.state == RoamState.RETURNING:
+            self._roam.trigger(RoamTrigger.ARRIVE_HOME)
+        self._rampage_active = False
+        self._rampage_close_attempted = False
+        self.painter_engine.is_pecking = False
+        self._roam_x = self._home_ground_x()
+        self._roam_target_x = self._roam_x
+        self._roam_pause_until = 0.0
+        self._theft_pause_until = 0.0
+        self._sync_painter_offset()
+        if self._pending_nap:
+            self._pending_nap = False
+            self._nap()
+            return
+        self._schedule_next_roam()
+        if self.painter_engine.stolen_item is not None and not self.speech_bubble.is_bubble_visible:
+            item = self.painter_engine.stolen_item
+            self.say(
+                f"Home sweet chair! Your {item} stays with me... click me to get it back! 🪿",
+                duration_sec=4.5,
+            )
+
+    def _clear_rampage(self, *, clear_doomscroll: bool = True):
+        """Drop rampage attack flags without touching the roaming state."""
+        self._rampage_active = False
+        self._rampage_close_attempted = False
+        self.painter_engine.is_pecking = False
+        if clear_doomscroll:
+            self._doomscroll_active = False
+            self._chase_target_info = None
+
+    def _send_home(self, *, trigger: RoamTrigger = RoamTrigger.INTERRUPT, cancel_rampage: bool = True) -> bool:
+        """Route an off-chair goose back to the chair through RETURNING."""
+        if cancel_rampage:
+            had_rampage = self._rampage_active
+            self._clear_rampage(clear_doomscroll=had_rampage)
+        if not self._roam.off_chair:
+            return False
+        self._roam.trigger(trigger)
+        if self._roam.off_chair and self._roam.state != RoamState.RETURNING:
+            self._roam.trigger(RoamTrigger.INTERRUPT)
+        self._roam_target_x = self._home_ground_x()
+        self._roam_pause_until = 0.0
+        self._theft_pause_until = 0.0
+        self.painter_engine.is_pecking = False
+        self._sync_painter_offset()
+        return self._roam.state == RoamState.RETURNING
+
+    def _end_rampage(self):
+        was_state = self._roam.state
+        self._clear_rampage(clear_doomscroll=True)
+        if was_state in (RoamState.RUNNING, RoamState.CHASING):
+            self._send_home(cancel_rampage=False)
+        if self.painter_engine.expression == "judging":
+            self.painter_engine.set_expression("idle")
+        self._roam_pause_until = 0.0
+        self._theft_pause_until = 0.0
+        self._sync_painter_offset()
+
+    def _step_chasing(self, now: float, dt: float):
+        self.painter_engine.is_pecking = True
+        scale = max(0.1, self._scale)
+        jitter = math.sin(now * 17.0) * 9.0 * scale
+        self._roam_x = self._clamp_roam_x(self._chase_target_x + jitter)
+        self.painter_engine.run_cycle += dt * 20.0
+        if now - self._last_peck_honk >= 1.5:
+            self._last_peck_honk = now
+            if random.random() < 0.5:
+                SoundFX.play_rampage()
+            else:
+                SoundFX.play_scold()
+        if (
+            self._close_windows_allowed()
+            and not self._rampage_close_attempted
+            and now - self._chase_attack_started >= 1.2
+        ):
+            self._rampage_close_attempted = True
+            closed = False
+            if self.monitor is not None:
+                try:
+                    closed = bool(self.monitor.close_active_window())
+                except Exception:
+                    log.debug("Could not close distraction window", exc_info=True)
+                    closed = False
+            if closed:
+                self.painter_engine.is_pecking = False
+                self.say("TOO SLOW! Window closed! You can stop me next time! 🪿", duration_sec=6.0)
+                self._end_rampage()
+                return
+        if now - self._chase_attack_started >= self._pester_duration_secs():
+            self.painter_engine.is_pecking = False
+            if not self._close_windows_allowed():
+                self.say("HMPH! I can't close it unless you allow me! Close that tab yourself! 🪿", duration_sec=6.0)
+            elif self._rampage_close_attempted:
+                self.say("Hmph! That window refused to close! You deal with it, human! 🪿", duration_sec=5.0)
+            self._end_rampage()
+
+    def _step_roaming(self, now: float, dt: float):
+        """Advance the roaming state machine by ``dt`` seconds."""
+        state = self._roam.state
+        if state == RoamState.HOME_ON_CHAIR:
+            if not self._manually_sleeping and self._can_start_wander(now):
+                self._start_wander(now)
+            return
+        if state == RoamState.SLEEPING:
+            return
+
+        if state == RoamState.RUNNING and self._rampage_active:
+            self.painter_engine.is_pecking = False
+            target = self._chase_target_x
+            new_x, arrived = advance_toward(self._roam_x, target, RAMPAGE_SPEED * dt)
+            self._face_target(target)
+            self._roam_x = self._clamp_roam_x(new_x)
+            if arrived:
+                if self._roam.trigger(RoamTrigger.BEGIN_ATTACK) == RoamState.CHASING:
+                    self._chase_attack_started = now
+                    self._last_peck_honk = now
+                    self.painter_engine.is_pecking = True
+                    SoundFX.play_rampage()
+                    if self._close_windows_allowed():
+                        self.say("WHAACK! I'M COMING FOR THAT WINDOW! 🪿💢", duration_sec=4.0)
+                    else:
+                        self.say("WHAACK! PECK PECK PECK! (I can't close it unless you allow me!) 🪿", duration_sec=5.0)
+            return
+
+        if state in (RoamState.WALKING, RoamState.RUNNING):
+            self.painter_engine.is_pecking = False
+            if self._roam_pause_until > 0.0:
+                if now < self._roam_pause_until:
+                    return
+                self._roam_pause_until = 0.0
+                self._roam.trigger(RoamTrigger.START_RETURN)
+                self._roam_target_x = self._home_ground_x()
+                return
+            speed = SPRINT_SPEED if state == RoamState.RUNNING else walk_speed(self._roaming_activity())
+            target = self._roam_target_x
+            new_x, arrived = advance_toward(self._roam_x, target, speed * dt)
+            self._face_target(target)
+            self._roam_x = self._clamp_roam_x(new_x)
+            if arrived:
+                pause_high = 2.2 if state == RoamState.RUNNING else 3.8
+                self._roam_pause_until = now + random.uniform(1.0, pause_high)
+                if not self.speech_bubble.is_bubble_visible and random.random() < 0.45:
+                    pool = SPRINT_QUIPS if state == RoamState.RUNNING else ROAM_QUIPS
+                    self.say(random.choice(pool), duration_sec=3.5)
+            return
+
+        if state == RoamState.CARRYING:
+            self.painter_engine.is_pecking = False
+            if self._theft_pause_until > 0.0:
+                if now < self._theft_pause_until:
+                    return
+                self._theft_pause_until = 0.0
+                self._roam.trigger(RoamTrigger.START_RETURN)
+                self._roam_target_x = self._home_ground_x()
+                return
+            target = self._steal_target_x
+            new_x, arrived = advance_toward(self._roam_x, target, STEAL_SPEED * dt)
+            self._face_target(target)
+            self._roam_x = self._clamp_roam_x(new_x)
+            if arrived:
+                self._theft_pause_until = now + random.uniform(2.2, 3.4)
+                if not self.speech_bubble.is_bubble_visible:
+                    item = self.painter_engine.stolen_item or "treasure"
+                    self.say(random.choice(STEAL_TAUNTS).format(item=item), duration_sec=4.0)
+            return
+
+        if state == RoamState.CHASING:
+            self._step_chasing(now, dt)
+            return
+
+        if state == RoamState.RETURNING:
+            self.painter_engine.is_pecking = False
+            target = self._home_ground_x()
+            speed = RETURN_SPEED if self.painter_engine.stolen_item is None else RETURN_SPEED * 0.85
+            new_x, arrived = advance_toward(self._roam_x, target, speed * dt)
+            self._face_target(target)
+            self._roam_x = self._clamp_roam_x(new_x)
+            if arrived or abs(self._roam_x - target) < 0.75:
+                self._arrive_home()
+
+    def _move_home_stage_x(self, tx_screen: float):
+        """Slide the chair/home anchor horizontally on the current screen."""
+        screen = self._screen or self._current_screen()
+        if screen is None:
+            return
+        self._apply_track(screen, int(round(tx_screen)))
 
     def _physics_tick(self):
         if self._is_paused() or self._is_dragging or abs(self._vel_x) < 0.2:
             return
-        screen = self._current_screen()
+        screen = self._screen or self._current_screen()
         if not screen:
             return
         avail = screen.availableGeometry()
-        min_x, max_x = avail.left(), max(avail.left(), avail.right() - self.width())
+        min_x = float(avail.left())
+        max_x = float(max(avail.left(), avail.right() - self._stage_w))
 
         self._target_x += self._vel_x
         self._vel_x *= self._friction
@@ -859,8 +1551,10 @@ class GooseWindow(QWidget):
             if abs(self._vel_x) > 3.0 and not self.speech_bubble.is_bubble_visible:
                 self.say(random.choice(BOUNCE_QUIPS), duration_sec=3.0)
 
-        self.move(int(self._target_x), self.y())
-        self.cfg.set("last_x_position", int(self._target_x), auto_save=False)
+        self._move_home_stage_x(self._target_x)
+        self._position_bubble()
+        self._refresh_hit_mask()
+        self.cfg.set("last_x_position", int(round(self._target_x)), auto_save=False)
 
     # ------------------------------------------------------------------
     # MOUSE EVENTS & TACKLE MECHANIC
@@ -871,6 +1565,8 @@ class GooseWindow(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             now = time.time()
             self._touch()
+            gp = event.globalPosition().toPoint()
+            local = self.mapFromGlobal(gp)
 
             # TACKLE MINI-GAME: If goose is rampaging off chair, clicking tackles it!
             if self._rampage_active:
@@ -880,12 +1576,7 @@ class GooseWindow(QWidget):
 
             # Goose Heist: click goose to take back stolen item!
             if self.painter_engine.stolen_item is not None:
-                item = self.painter_engine.stolen_item
-                self.painter_engine.stolen_item = None
-                self.painter_engine.is_off_chair = False
-                self.painter_engine.goose_off_x = 0.0
-                SoundFX.play_random_whaack()
-                self.say(f"Fine! Take your {item} back! 🪿", duration_sec=4.0)
+                self._retrieve_stolen_item()
                 event.accept()
                 return
 
@@ -910,9 +1601,27 @@ class GooseWindow(QWidget):
             if self.painter_engine.expression == "sleeping":
                 self._wake()
 
-            # Normal Dragging
+            # A roaming goose cannot be dragged: poking it just gets a reaction.
+            if self._roam.off_chair:
+                SoundFX.play_random_whaack()
+                if not self.speech_bubble.is_bubble_visible:
+                    self.say(random.choice(POKE_QUIPS), duration_sec=3.5)
+                event.accept()
+                return
+
+            # Only the chair / seated goose itself starts a drag; guard-badge
+            # clicks or empty overlay corners must stay harmless.
+            if not self._is_home_hit_local(float(local.x()), float(local.y())):
+                event.accept()
+                return
+
+            # Normal Dragging (moves the home stage, not the overlay window).
             self._is_dragging = True
-            self._drag_start = event.globalPosition().toPoint() - self.pos()
+            home_global = QPoint(
+                int(round(self.x() + self._home_local.x())),
+                int(round(self.y() + self._home_local.y())),
+            )
+            self._drag_start = gp - home_global
             self._drag_distance = 0.0
             self._last_mouse_x = event.globalPosition().x()
             self._vel_x = 0.0
@@ -926,19 +1635,22 @@ class GooseWindow(QWidget):
         if event is None:
             return
         if self._is_dragging:
+            gp = event.globalPosition().toPoint()
             gx = event.globalPosition().x()
             dx = gx - self._last_mouse_x
             self._drag_distance += abs(dx)
             self._vel_x = dx * 0.8
             self._last_mouse_x = gx
             self.painter_engine.tilt_angle = max(-18.0, min(18.0, dx * 1.6))
-            nx = int(gx - self._drag_start.x())
-            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-            if screen:
-                a = screen.availableGeometry()
-                nx = max(a.left(), min(a.right() - self.width(), nx))
-            self.move(nx, self.y())
-            self._target_x = float(nx)
+            screen = QGuiApplication.screenAt(gp) or self._screen or QGuiApplication.primaryScreen()
+            if screen is not None:
+                stage_left = int(round(gp.x() - self._drag_start.x()))
+                if screen != self._screen:
+                    self._apply_track(screen, stage_left)
+                else:
+                    self._move_home_stage_x(stage_left)
+                self._position_bubble()
+                self._refresh_hit_mask()
             event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent | None):
@@ -946,9 +1658,13 @@ class GooseWindow(QWidget):
             return
         if event.button() == Qt.MouseButton.LeftButton and self._is_dragging:
             self._is_dragging = False
-            self.cfg.set("last_x_position", self.x(), auto_save=True)
-            # Re-anchor to the taskbar on whichever monitor we were dropped on.
-            self._anchor(preserve_x=self.x())
+            pos = event.globalPosition().toPoint()
+            stage_left = int(round(pos.x() - self._drag_start.x()))
+            screen = QGuiApplication.screenAt(pos) or self._screen
+            if screen is not None:
+                self._apply_track(screen, stage_left)
+            saved_x = int(self._track.stage_left) if self._track is not None else stage_left
+            self.cfg.set("last_x_position", saved_x, auto_save=True)
 
             # If user clicked without dragging -> Poke / Pet reaction!
             if self._drag_distance < 6.0 and not self._rampage_active:
@@ -981,6 +1697,7 @@ class GooseWindow(QWidget):
             except Exception:
                 pass
         self._remove_system_event_filter()
+        self._remove_click_through()
         if self.tray_icon is not None:
             try:
                 self.tray_icon.hide()
@@ -1014,24 +1731,42 @@ class GooseWindow(QWidget):
         self.painter_engine.notify_user_interaction()
 
     def _tackle_goose(self):
-        """User tackled the rampaging goose!"""
-        self._rampage_active = False
-        self._doomscroll_active = False
-        self._rampage_close_attempted = False
-        self.monitor.reset_timer()
-        self.painter_engine.is_off_chair = False
-        self.painter_engine.goose_off_x = 0.0
+        """User tackled the rampaging goose! It waddles back home on its own."""
+        self._touch()
+        was_rampage = self._rampage_active
+        if self.monitor is not None:
+            self.monitor.reset_timer()
+        self._clear_rampage(clear_doomscroll=True)
+        if was_rampage or self._roam.off_chair:
+            self._send_home(trigger=RoamTrigger.TACKLE, cancel_rampage=False)
         SoundFX.play_tackle()
-        self.say("OOF! You tackled me! FINE! But close that doomscroll tab! 🪿", duration_sec=6.0)
+        self.say("OOF! You tackled me! FINE! I'll waddle back... but close that doomscroll tab! 🪿", duration_sec=6.0)
+        self.update()
 
-    def _return_rampaging_goose(self):
-        if not self._rampage_active:
+    def _retrieve_stolen_item(self):
+        """Clicking the goose takes back a stolen item and sends it home."""
+        item = self.painter_engine.stolen_item
+        if item is None:
             return
-        self._rampage_active = False
-        self._doomscroll_active = False
-        self._rampage_close_attempted = False
-        self.painter_engine.is_off_chair = False
-        self.painter_engine.goose_off_x = 0.0
+        if self.painter_engine.expression == "sleeping":
+            self._wake()
+        self.painter_engine.stolen_item = None
+        if self._roam.off_chair:
+            self._roam.trigger(RoamTrigger.TACKLE)
+            if self._roam.off_chair and self._roam.state != RoamState.RETURNING:
+                self._roam.trigger(RoamTrigger.INTERRUPT)
+            self._roam_target_x = self._home_ground_x()
+            self._roam_pause_until = 0.0
+            self._theft_pause_until = 0.0
+            direction = facing_for_delta(self._home_ground_x() - self._roam_x)
+            if direction:
+                self.painter_engine.sprint_dir = direction
+            self.say(f"WHAACK! Fine, take your {item} back! I'm going home! 🪿", duration_sec=4.0)
+        else:
+            self.say(f"Fine! Take your {item} back! 🪿", duration_sec=4.0)
+        SoundFX.play_random_whaack()
+        self._sync_painter_offset()
+        self.update()
 
     # ------------------------------------------------------------------
     # CHAOS MODES
@@ -1039,11 +1774,44 @@ class GooseWindow(QWidget):
     def _steal_item(self):
         """Goose Heist: Goose runs off with a shiny object!"""
         self._touch()
+        state = self._roam.state
+        if state == RoamState.SLEEPING:
+            self._wake()
+            state = self._roam.state
+        if state == RoamState.CARRYING:
+            self.say("I'm already carrying loot! Click me if you want it back! 🪿", duration_sec=3.5)
+            return
+        if self._rampage_active or state == RoamState.CHASING:
+            self.say("Busy chasing that tab! Heist later! 🪿💢", duration_sec=3.0)
+            return
+        if self.painter_engine.stolen_item is not None:
+            item_now = self.painter_engine.stolen_item
+            self.say(f"I already stole your {item_now}! Click me to get it back! 🪿", duration_sec=3.5)
+            return
+
+        home = self._home_ground_x()
+        lo, hi = self._steal_bounds()
+        scale = max(0.1, self._scale)
+        if self._track is not None and hi - lo < 80.0 * scale:
+            lo, hi = bounds_for_mode("whole", self._track.home_x, self._track.work_min_x, self._track.work_max_x)
+        target = choose_steal_target(lo, hi, home)
+
+        if state == RoamState.HOME_ON_CHAIR:
+            self._roam_x = home
+        elif state not in (RoamState.WALKING, RoamState.RUNNING, RoamState.RETURNING):
+            return
+        if self._roam.trigger(RoamTrigger.STEAL) != RoamState.CARRYING:
+            return
+
         items = ["bell", "key", "mug", "scissors", "pointer"]
         item = random.choice(items)
-        self.painter_engine.trigger_steal_item(item)
-        self._theft_direction = 1.0
-        self.painter_engine.goose_off_x = 0.0
+        self.painter_engine.stolen_item = item
+        self._steal_target_x = target
+        self._theft_pause_until = 0.0
+        self._roam_pause_until = 0.0
+        self.painter_engine.is_pecking = False
+        self._face_target(target)
+        self._sync_painter_offset()
         SoundFX.play_steal()
         self.say(f"WHAACK! I stole your {item}! Click me if you want it back! 🪿💨", duration_sec=6.0)
 
@@ -1095,6 +1863,8 @@ class GooseWindow(QWidget):
         self._touch()
         self.painter_engine.set_expression("talking")
         self.speech_bubble.say(text, duration_sec=duration_sec, ai_response=ai_response)
+        self._position_bubble()
+        self._refresh_hit_mask()
 
     def _on_speech_finished(self):
         if self.painter_engine.expression == "talking":
@@ -1118,7 +1888,11 @@ class GooseWindow(QWidget):
         """Spontaneous chatter picked dynamically from the equipped skin's dialogue pool."""
         if self._is_paused():
             return
-        if self.painter_engine.expression in ("idle",) and not self.speech_bubble.is_bubble_visible:
+        if (
+            self.painter_engine.expression in ("idle",)
+            and not self._roam.off_chair
+            and not self.speech_bubble.is_bubble_visible
+        ):
             skin_key = self.painter_engine.skin_key
             pool = SKIN_QUIPS.get(skin_key, SKIN_QUIPS.get("classic", IDLE_QUIPS))
             SoundFX.play_chatter()
@@ -1139,12 +1913,25 @@ class GooseWindow(QWidget):
         self._touch()
         if self.painter_engine.expression == "sleeping":
             self._wake()
-        cx = float(self.width() / 2.0 + 36.0)
-        self.painter_engine.feed_crumb(cx, 65.0, float(self.height() - 40.0))
+        # Design-space coordinates: the crumb falls from above onto the goose's
+        # beak at the home stage (painter transforms the stage by goose_scale).
+        self.painter_engine.feed_crumb(196.0, 65.0, 230.0)
         QTimer.singleShot(260, SoundFX.play_chomp)
         QTimer.singleShot(420, lambda: self.say(random.choice(EAT_QUIPS), duration_sec=4.5))
 
     def _nap(self):
+        self._touch()
+        if self._roam.state == RoamState.SLEEPING:
+            return
+        if self._roam.off_chair:
+            self._pending_nap = True
+            self._clear_rampage(clear_doomscroll=True)
+            if self._send_home(cancel_rampage=False):
+                self.say("Waddle waddle... coming back to my chair for a nap! 😴", duration_sec=3.5)
+            return
+        if self._roam.trigger(RoamTrigger.NAP) != RoamState.SLEEPING:
+            return
+        self._pending_nap = False
         self._manually_sleeping = True
         self.painter_engine.set_expression("sleeping")
         self.speech_bubble.hide_bubble()
@@ -1154,7 +1941,10 @@ class GooseWindow(QWidget):
 
     def _wake(self):
         self._manually_sleeping = False
+        self._pending_nap = False
         self._touch()
+        if self._roam.state == RoamState.SLEEPING:
+            self._roam.trigger(RoamTrigger.WAKE)
         self.painter_engine.set_expression("idle")
         SoundFX.play_wake()
 
@@ -1320,6 +2110,15 @@ class GooseWindow(QWidget):
         else:
             self._doomscroll_target_site = site
 
+        # Remember which window caused the scolding so Boss Chase can run to it.
+        try:
+            if self.monitor is not None:
+                info = self.monitor.poller.get_foreground_info(exclude_pid=os.getpid())
+                if info is not None and info.has_rect:
+                    self._chase_target_info = info
+        except Exception:
+            log.debug("Could not inspect foreground window for rampage target", exc_info=True)
+
         self.painter_engine.set_expression("judging")
         SoundFX.play_scold()
         self.say(quip, duration_sec=9.0)
@@ -1327,15 +2126,15 @@ class GooseWindow(QWidget):
 
     def _on_scold_clear(self):
         was_active = self._doomscroll_active or self._rampage_active
-        self._doomscroll_active = False
-        self._rampage_active = False
-        self._rampage_close_attempted = False
-        self.painter_engine.is_off_chair = False
-        self.painter_engine.goose_off_x = 0.0
+        was_rampage = self._rampage_active
+        self._clear_rampage(clear_doomscroll=True)
+        if was_rampage and self._roam.state in (RoamState.RUNNING, RoamState.CHASING):
+            self._send_home(cancel_rampage=False)
         if self.painter_engine.expression == "judging":
             self.painter_engine.set_expression("idle")
             if was_active:
                 self.say("Good job closing that tab! You're safe... for now. 🪿", duration_sec=4.5)
+        self._sync_painter_offset()
         self.update()
 
     def _snooze_guard(self, minutes: int):
@@ -1347,14 +2146,14 @@ class GooseWindow(QWidget):
             self.cfg.set("doomscroll_snooze_until", until)
         else:
             self.cfg.snooze_doomscroll(minutes)
-        self._doomscroll_active = False
-        self._rampage_active = False
-        self._rampage_close_attempted = False
-        self.painter_engine.is_off_chair = False
-        self.painter_engine.goose_off_x = 0.0
+        was_rampage = self._rampage_active
+        self._clear_rampage(clear_doomscroll=True)
+        if was_rampage and self._roam.state in (RoamState.RUNNING, RoamState.CHASING):
+            self._send_home(cancel_rampage=False)
         if self.painter_engine.expression == "judging":
             self.painter_engine.set_expression("idle")
         self.say(f"🛡️ Doomscroll guard snoozed for {minutes} minutes. I'll look the other way... for now.", duration_sec=4.5)
+        self._sync_painter_offset()
         self.update()
 
     def _clear_snooze(self):
@@ -1446,8 +2245,14 @@ class GooseWindow(QWidget):
         self._update_ai_timer()
 
         self._apply_scale_layout()
-        if self.isVisible() and not self._is_dragging:
-            self._anchor(preserve_x=self.x())
+        if self._roam.off_chair and not self._rampage_active and self._track is not None:
+            mode = self._roaming_mode()
+            in_bounds = self._track.min_x <= self._roam_x <= self._track.max_x
+            if mode == "off" or self._roaming_activity() <= 0 or not in_bounds:
+                self._send_home(cancel_rampage=False)
+                self._schedule_next_roam()
+        elif self._roam.state == RoamState.HOME_ON_CHAIR and not self._manually_sleeping:
+            self._schedule_next_roam()
 
         pause_fullscreen = bool(self.cfg.get("pause_in_fullscreen", True))
         if pause_fullscreen and self._fullscreen_active and self.isVisible() and not self._hidden_by_user:
@@ -1466,7 +2271,16 @@ class GooseWindow(QWidget):
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, topmost)
             if was_visible and not self._is_paused():
                 self.show()
+            self._last_mask_key = None
+            self._refresh_hit_mask()
         self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Re-apply the click-through mask after show/hide or native window
+        # recreation (setWindowFlag) in case the platform dropped it.
+        self._last_mask_key = None
+        self._refresh_hit_mask()
 
     def _exit(self):
         self._cleanup()
@@ -1477,17 +2291,7 @@ class GooseWindow(QWidget):
     # PAINT
     # ------------------------------------------------------------------
     def _paint_guard_indicator(self, painter: QPainter):
-        if self.monitor is None:
-            return
-        text = ""
-        try:
-            snoozed = self.monitor.is_snoozed()
-        except Exception:
-            snoozed = False
-        if snoozed:
-            text = f"Guard snoozed ({self.monitor.snooze_remaining_minutes()}m)"
-        elif self._doomscroll_active:
-            text = "GUARD ACTIVE"
+        text = self._guard_badge_text()
         if not text:
             return
         painter.save()
@@ -1505,22 +2309,17 @@ class GooseWindow(QWidget):
         painter.restore()
 
     def paintEvent(self, event):
+        """Paint the home stage (chair + seated goose) and roaming goose.
+
+        The overlay itself spans the whole monitor; only the 320x270 design
+        stage (scaled by ``goose_scale``) is drawn at the anchor position.
+        Empty overlay areas are native click-through.
+        """
         painter = QPainter(self)
-        goose_rect = QRectF(
-            (self.width() - 150.0) / 2.0,
-            self.height() - 145.0,
-            150.0,
-            145.0
-        )
-        draw_chair = self.cfg.get("chair_enabled", True)
-        try:
-            scale = max(0.8, min(1.4, float(self.cfg.get("goose_scale", 1.0))))
-        except (TypeError, ValueError):
-            scale = 1.0
+        draw_chair = bool(self.cfg.get("chair_enabled", True))
         painter.save()
-        painter.translate(goose_rect.center())
-        painter.scale(scale, scale)
-        painter.translate(-goose_rect.center())
-        self.painter_engine.paint(painter, goose_rect, draw_chair=draw_chair)
+        painter.translate(self._home_local)
+        painter.scale(self._scale, self._scale)
+        self.painter_engine.paint(painter, DESIGN_GOOSE_RECT, draw_chair=draw_chair)
         painter.restore()
         self._paint_guard_indicator(painter)
