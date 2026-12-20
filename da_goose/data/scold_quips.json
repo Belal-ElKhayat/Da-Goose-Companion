@@ -1,0 +1,71 @@
+{
+  "youtube": [
+    "Honk! 🪿 You've been watching YouTube for {mins} minutes. Are you *really* researching tutorials?",
+    "Look at you, lost in the algorithmic void of YouTube. What happened to that deadline?",
+    "Another video essay about a show you don't even watch? Back to work, human!",
+    "YouTube is a rabbit hole and you're digging with a spoon. {mins} minutes already!",
+    "That 'quick 2-minute video' has been on for {mins} minutes. I can count, you know."
+  ],
+  "reddit": [
+    "Honk! {mins} minutes on Reddit arguing with strangers? Your code misses you.",
+    "Browsing r/all won't write your documentation. Close the tab!",
+    "Downvoting won't upgrade your productivity stats. Get moving!",
+    "You came for one thread and stayed for {mins} minutes. The front page is a trap!",
+    "Reddit karma is not a tracked metric. Back to the real work, human."
+  ],
+  "twitter": [
+    "Doomscrolling Twitter/X again? Your blood pressure must be through the roof.",
+    "Honk! {mins} minutes of hot takes and doomposting. Close the bird app!",
+    "There are no solutions on the feed, only rage-bait. Focus!",
+    "The timeline is not a to-do list. You've been at it for {mins} minutes!"
+  ],
+  "x.com": [
+    "Doomscrolling X again? Your blood pressure must be through the roof.",
+    "Honk! {mins} minutes of hot takes and doomposting. Close the bird app!",
+    "X marks the spot where your focus went to die. Back to work!"
+  ],
+  "tiktok": [
+    "Your attention span is evaporating by the microsecond. Close TikTok!",
+    "Honk! {mins} minutes of vertical videos. Stand up and touch some grass!",
+    "One more swipe? That's what you said {mins} minutes ago.",
+    "TikTok's algorithm is winning. My beak is disappointed in you."
+  ],
+  "instagram": [
+    "Honk! {mins} minutes of scrolling Instagram reels. Your feed can survive without you.",
+    "Comparing your day to curated squares? Close the app and do your thing!",
+    "Instagram is a highlight reel; your deadline is very real. Back to work!"
+  ],
+  "facebook": [
+    "Honk! {mins} minutes on Facebook? Even the geese have moved on.",
+    "Your aunt's minion memes will still be there later. Close the tab!",
+    "Facebook is not a productivity tool. I checked. Twice."
+  ],
+  "netflix": [
+    "Honk! {mins} minutes on Netflix? 'Just one episode' is a myth.",
+    "Are you still watching? I am. The credits are rolling on your focus!",
+    "Netflix will autoplay the next episode; don't let it autoplay your whole afternoon."
+  ],
+  "twitch": [
+    "Honk! {mins} minutes watching Twitch streams. Chat can survive without your emotes.",
+    "Watching someone else game won't ship your project. Close the tab!",
+    "Twitch is cozy, but your deadline is freezing. Back to work!"
+  ],
+  "9gag": [
+    "Honk! {mins} minutes on 9GAG. Memes are not deliverables!",
+    "One more meme? You've said that for {mins} minutes straight."
+  ],
+  "pinterest": [
+    "Honk! {mins} minutes on Pinterest? Planning is not doing.",
+    "Pinning projects is not the same as finishing them. Back to work!"
+  ],
+  "bilibili": [
+    "Honk! {mins} minutes on Bilibili. The videos will still be there after your deadline!",
+    "Your watch-later list is full and so is my patience. Close the tab!"
+  ],
+  "default": [
+    "Ahem! You've been distracted on '{site}' for {mins} minutes straight. Didn't you have work?",
+    "I'm judging you. Hard. Step away from '{site}' and finish your task!",
+    "Honk! Distraction alert! {mins} minutes on '{site}'. Shall I honk loudly until you close it?",
+    "Even the swivel chair is bored of '{site}'. That's {mins} minutes you won't get back!"
+  ]
+}
