@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="98" height="20" role="img" aria-label="version: 1.1.0">
+  <title>version: 1.1.0</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#3A4150"/>
+    <stop offset="1" stop-color="#232833"/>
+  </linearGradient>
+  <rect width="98" height="20" rx="4" fill="url(#s)"/>
+  <rect x="54" width="44" height="20" rx="4" fill="#FFD23F"/>
+  <rect x="54" width="6" height="20" fill="#FFD23F"/>
+  <g fill="#E8EDF4" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="10">
+    <text x="27.0" y="14">version</text>
+  </g>
+  <g fill="#1A1C23" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="10" font-weight="bold">
+    <text x="76.0" y="14">1.1.0</text>
+  </g>
+</svg>
