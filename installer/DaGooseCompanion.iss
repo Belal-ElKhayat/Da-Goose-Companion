@@ -4,7 +4,7 @@
 ; Keep MyAppVersion in sync with da_goose/__init__.py __version__.
 
 #define MyAppName "Da Goose Companion"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "DaGoose"
 #define MyAppExeName "DaGooseCompanion.exe"
 #define MyAppId "{{8E2C0A1E-5D8B-4E4F-9C1A-7F3B7A2D9C41}"
