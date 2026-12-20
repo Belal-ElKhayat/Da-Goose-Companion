@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QFont
+from PyQt6.QtCore import QSize, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -26,10 +27,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from . import __version__
 from .ai_worker import GeminiKeyTestWorker
 from .config_manager import ConfigManager
 from .constants import AI_CONSENT_VERSION, DEFAULT_GEMINI_MODEL, GEMINI_MODELS
-from .dialogs import FirstRunConsentDialog
+from .dialogs import FirstRunConsentDialog, dialog_icon
 from .goose_painter import SKINS
 from .sound_effects import SoundFX
 from .win_utils import is_autostart_enabled, set_autostart
@@ -58,9 +60,16 @@ QComboBox QAbstractItemView { background:#16181F; color:#F9FAFB; selection-backg
 QPushButton { background:#2D3748; border:1px solid #4A5568; border-radius:6px;
               color:#F7FAFC; padding:7px 16px; font-weight:600; }
 QPushButton:hover { background:#3C4758; border-color:#718096; }
+QPushButton:focus { border:1px solid #FFD23F; }
 QPushButton:disabled { color:#718096; background:#20242E; }
 QPushButton#primaryBtn { background:#FFD23F; color:#1A202C; border:none; }
 QPushButton#primaryBtn:hover { background:#FFE066; }
+QPushButton#primaryBtn:focus { border:1px solid #FFFFFF; }
+QFrame#settingsHeader { background:#20242E; border:1px solid #2F3542; border-radius:10px; }
+QLabel#settingsTitle { color:#F8FAFC; font-size:16px; font-weight:700; }
+QLabel#settingsSub { color:#94A3B8; font-size:11px; }
+QLabel#versionPill { background:#2A2E3A; color:#FFD23F; border:1px solid #3F4658;
+                     border-radius:9px; padding:3px 9px; font-size:11px; font-weight:700; }
 QCheckBox { color:#E2E8F0; spacing:8px; }
 QCheckBox::indicator { width:18px; height:18px; border-radius:4px; border:1px solid #4A5568; background:#16181F; }
 QCheckBox::indicator:checked { background:#FFD23F; border-color:#FFD23F; }
@@ -89,7 +98,8 @@ class SettingsDialog(QDialog):
         self._test_worker: GeminiKeyTestWorker | None = None
         self._consent_granted = self._consent_is_current()
         self.setWindowTitle("Da Goose Companion — Settings")
-        self.resize(650, 700)
+        self.setWindowIcon(dialog_icon())
+        self.resize(660, 720)
         self.setMinimumSize(570, 560)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self.setStyleSheet(STYLE)
@@ -104,10 +114,31 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(18, 18, 18, 14)
         root.setSpacing(12)
 
-        title = QLabel("🪿 Da Goose Companion Preferences")
-        title.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
-        title.setStyleSheet("color:#FFD23F; margin-bottom:2px;")
-        root.addWidget(title)
+        header = QFrame()
+        header.setObjectName("settingsHeader")
+        header_row = QHBoxLayout(header)
+        header_row.setContentsMargins(12, 10, 12, 10)
+        header_row.setSpacing(12)
+        icon_label = QLabel()
+        pixmap = dialog_icon().pixmap(QSize(40, 40))
+        if not pixmap.isNull():
+            icon_label.setPixmap(pixmap)
+            icon_label.setFixedSize(44, 44)
+            icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            header_row.addWidget(icon_label)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(1)
+        title = QLabel("Da Goose Companion Preferences")
+        title.setObjectName("settingsTitle")
+        title_col.addWidget(title)
+        subtitle = QLabel(f"Shape the goose, guard, sounds and focus tools · v{__version__}")
+        subtitle.setObjectName("settingsSub")
+        title_col.addWidget(subtitle)
+        header_row.addLayout(title_col, 1)
+        version_pill = QLabel(f"v{__version__}")
+        version_pill.setObjectName("versionPill")
+        header_row.addWidget(version_pill, 0, Qt.AlignmentFlag.AlignTop)
+        root.addWidget(header)
 
         tabs = QTabWidget()
 
@@ -297,6 +328,21 @@ class SettingsDialog(QDialog):
         self.chair_cb = QCheckBox("Show Rotating Swivel Chair")
         look_form.addRow(self.chair_cb)
 
+        self.bubble_theme_combo = QComboBox()
+        self.bubble_theme_combo.addItem("Dark bubble (default)", "dark")
+        self.bubble_theme_combo.addItem("Light bubble", "light")
+        self.bubble_theme_combo.addItem("High contrast (accessibility)", "high_contrast")
+        self.bubble_theme_combo.setToolTip(
+            "Speech bubble palette. High contrast uses a black background, yellow border and white text."
+        )
+        look_form.addRow("Speech bubble:", self.bubble_theme_combo)
+
+        self.seasonal_cb = QCheckBox("Subtle seasonal touches (festive hats in December & on the goose's birthday)")
+        self.seasonal_cb.setToolTip(
+            "Small Santa/party hat on the seated goose during December, New Year's and the app's birthday (Dec 20)."
+        )
+        look_form.addRow(self.seasonal_cb)
+
         sl_row = QHBoxLayout()
         self.scale_sl = QSlider(Qt.Orientation.Horizontal)
         self.scale_sl.setRange(8, 14)
@@ -388,15 +434,26 @@ class SettingsDialog(QDialog):
 
         # Bottom actions
         btns = QHBoxLayout()
+        reset_btn = QPushButton("Reset to Defaults")
+        reset_btn.setToolTip(
+            "Restore default preferences. Your API key, AI consent choice and saved\n"
+            "taskbar position are kept."
+        )
+        reset_btn.clicked.connect(self._reset_defaults)
+        btns.addWidget(reset_btn)
         logs_btn = QPushButton("Open Log Folder")
+        logs_btn.setToolTip("Open the rotating local log directory")
         logs_btn.clicked.connect(self._open_logs)
         btns.addWidget(logs_btn)
         btns.addStretch()
         cancel = QPushButton("Cancel")
+        cancel.setToolTip("Discard changes (Esc)")
         cancel.clicked.connect(self.reject)
         btns.addWidget(cancel)
         save = QPushButton("Save & Apply")
         save.setObjectName("primaryBtn")
+        save.setToolTip("Save preferences and apply them immediately")
+        save.setDefault(True)
         save.clicked.connect(self._save)
         btns.addWidget(save)
         root.addLayout(btns)
@@ -463,6 +520,27 @@ class SettingsDialog(QDialog):
         else:
             self.consent_status.setText("Status: ⛔ AI peeking is disabled until you review and grant consent.")
             self.consent_status.setStyleSheet("color:#F6AD55;")
+
+    def _reset_defaults(self):
+        reply = QMessageBox.question(
+            self,
+            "Reset preferences?",
+            "Restore all preferences to their defaults?\n\n"
+            "Your encrypted API key, AI consent choice and saved taskbar position are kept.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self.cfg.reset_to_defaults()
+        SoundFX.configure(
+            bool(self.cfg.get("sound_enabled", True)),
+            float(self.cfg.get("sound_volume", 0.7)),
+            self.cfg.get("sound_pack", "default"),
+        )
+        self._consent_granted = self._consent_is_current()
+        self._load()
+        self.settings_applied.emit()
 
     def _open_logs(self):
         from .logging_setup import open_log_folder
@@ -569,6 +647,10 @@ class SettingsDialog(QDialog):
         si = self.skin_combo.findData(skin)
         self.skin_combo.setCurrentIndex(si if si >= 0 else 0)
         self.chair_cb.setChecked(c.get("chair_enabled", True))
+        bubble_theme = str(c.get("bubble_theme", "dark") or "dark").strip().lower()
+        bti = self.bubble_theme_combo.findData(bubble_theme)
+        self.bubble_theme_combo.setCurrentIndex(bti if bti >= 0 else 0)
+        self.seasonal_cb.setChecked(bool(c.get("seasonal_enabled", True)))
 
         scale = max(8, min(14, round(float(c.get("goose_scale", 1.0)) * 10)))
         self.scale_sl.setValue(scale)
@@ -642,6 +724,8 @@ class SettingsDialog(QDialog):
             "roaming_activity": int(self.roam_activity_sl.value()),
             "goose_skin": self.skin_combo.currentData(),
             "chair_enabled": self.chair_cb.isChecked(),
+            "bubble_theme": self.bubble_theme_combo.currentData() or "dark",
+            "seasonal_enabled": self.seasonal_cb.isChecked(),
             "goose_scale": round(self.scale_sl.value() / 10.0, 1),
             "sound_enabled": self.sound_cb.isChecked(),
             "sound_volume": round(self.volume_sl.value() / 100.0, 2),

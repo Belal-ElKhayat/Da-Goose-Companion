@@ -23,8 +23,11 @@ from PyQt6.QtGui import (
     QGuiApplication,
     QIcon,
     QImage,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
+    QPainterPath,
+    QPen,
     QPixmap,
     QRegion,
 )
@@ -344,24 +347,69 @@ EAT_QUIPS = [
 
 
 def create_tray_icon() -> QIcon:
-    """Generates an in-memory 64x64 cute goose icon for the Windows system tray."""
+    """Generates an in-memory 64x64 polished goose icon for tray/menus."""
     img = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(QColor(0, 0, 0, 0))
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    # Background circle
+
+    # Warm rounded badge with subtle vertical gradient and inner highlight
+    bg = QLinearGradient(0, 3, 0, 61)
+    bg.setColorAt(0.0, QColor("#FFC15E"))
+    bg.setColorAt(1.0, QColor("#F08A24"))
+    p.setPen(QPen(QColor("#9A4E0A"), 2.0))
+    p.setBrush(QBrush(bg))
+    p.drawEllipse(QRectF(3, 3, 58, 58))
+    p.setPen(QPen(QColor(255, 255, 255, 90), 1.4))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QRectF(7, 7, 50, 50))
+
+    # Soft contact/drop shadow behind the goose head
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QBrush(QColor("#FFA04D")))
-    p.drawEllipse(QRectF(2, 2, 60, 60))
-    # Goose head silhouette
+    p.setBrush(QColor(0, 0, 0, 35))
+    p.drawEllipse(QRectF(15, 16, 34, 35))
+
+    # Classic long-necked goose silhouette
+    outline = QPen(QColor("#2B3440"), 2.2)
+    outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(outline)
     p.setBrush(QBrush(QColor("#FFFFFF")))
-    p.drawEllipse(QRectF(16, 12, 32, 32))
-    # Orange beak
-    p.setBrush(QBrush(QColor("#E67328")))
-    p.drawRoundedRect(QRectF(38, 22, 18, 10), 3.0, 3.0)
-    # Beady eye
+    body = QPainterPath()
+    body.moveTo(16.0, 54.0)
+    body.cubicTo(17.0, 44.0, 23.0, 40.0, 24.0, 30.0)
+    body.cubicTo(23.0, 19.0, 29.0, 12.0, 39.0, 12.0)
+    body.cubicTo(49.0, 12.0, 53.0, 22.0, 47.0, 30.0)
+    body.cubicTo(43.0, 36.0, 37.0, 34.0, 35.0, 40.0)
+    body.cubicTo(34.0, 46.0, 34.0, 51.0, 34.0, 54.0)
+    body.closeSubpath()
+    p.drawPath(body)
+
+    # Cheek blush
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 170, 166, 150))
+    p.drawEllipse(QRectF(27, 27, 9, 5))
+
+    # Orange bill with highlight + smiling crease
+    bill = QPainterPath()
+    bill.moveTo(44.0, 22.5)
+    bill.cubicTo(52.0, 21.5, 58.5, 24.5, 59.0, 28.0)
+    bill.cubicTo(57.0, 32.0, 50.0, 32.5, 43.5, 30.5)
+    bill.closeSubpath()
+    p.setPen(QPen(QColor("#8C3B08"), 1.6))
+    p.setBrush(QBrush(QColor("#F97316")))
+    p.drawPath(bill)
+    p.setPen(QPen(QColor(255, 255, 255, 130), 1.2))
+    p.drawLine(QPointF(48.5, 25.2), QPointF(55.0, 26.0))
+
+    # Beady eye with catchlight
+    p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QBrush(QColor("#111827")))
-    p.drawEllipse(QRectF(32, 20, 5, 5))
+    p.drawEllipse(QRectF(36.5, 19.5, 5.6, 5.6))
+    p.setBrush(QBrush(QColor("#FFFFFF")))
+    p.drawEllipse(QRectF(37.6, 20.4, 2.0, 2.0))
+    # Tiny brow for personality
+    p.setPen(QPen(QColor("#2B3440"), 1.4))
+    p.drawLine(QPointF(36.0, 17.5), QPointF(41.5, 17.0))
     p.end()
     return QIcon(QPixmap.fromImage(img))
 
@@ -401,9 +449,11 @@ class GooseWindow(QWidget):
         # Master Vector Painter Engine
         self.painter_engine = GoosePainter(skin_key=self.cfg.get("goose_skin", "classic"))
         self.painter_engine.on_idle_action_started = self._on_idle_action_speech
+        self.painter_engine.seasonal_enabled = bool(self.cfg.get("seasonal_enabled", True))
 
         # Speech bubble
         self.speech_bubble = SpeechBubble(self)
+        self.speech_bubble.set_theme(self.cfg.get("bubble_theme", "dark"))
         self.speech_bubble.setGeometry(10, 10, BUBBLE_W, BUBBLE_H)
         self.speech_bubble.text_typing_finished.connect(self._on_speech_finished)
         self.speech_bubble.bubble_dismissed.connect(self._on_bubble_dismissed)
@@ -1036,6 +1086,8 @@ class GooseWindow(QWidget):
         if bubble is None:
             return
         scale = self._scale
+        bw = max(1, bubble.width())
+        bh = max(1, bubble.height())
         gx, gy = self._goose_ground_local()
         if self.painter_engine.is_off_chair:
             facing = self.painter_engine.sprint_dir or 1.0
@@ -1045,13 +1097,14 @@ class GooseWindow(QWidget):
         head_top = gy - 122.0 * scale
         tip_x = head_x
         tip_y = head_top - 8.0
-        x = int(round(tip_x - 0.6 * BUBBLE_W))
-        y = int(round(tip_y - (BUBBLE_H - 4)))
-        max_x = max(8, self.width() - BUBBLE_W - 8)
-        max_y = max(8, self.height() - BUBBLE_H - 8)
+        # Tail tip is drawn at (60% width, height - 4).
+        x = int(round(tip_x - 0.6 * bw))
+        y = int(round(tip_y - (bh - 4)))
+        max_x = max(8, self.width() - bw - 8)
+        max_y = max(8, self.height() - bh - 8)
         x = max(8, min(max_x, x))
         y = max(8, min(max_y, y))
-        target = QRect(x, y, BUBBLE_W, BUBBLE_H)
+        target = QRect(x, y, bw, bh)
         if bubble.geometry() != target:
             bubble.setGeometry(target)
 
@@ -2231,6 +2284,8 @@ class GooseWindow(QWidget):
         if new_skin != old_skin:
             greeting = SKIN_SWITCH_GREETINGS.get(new_skin, f"WHAACK! Switched to {new_skin}! 🪿")
             self.say(greeting, duration_sec=4.5)
+        self.painter_engine.seasonal_enabled = bool(self.cfg.get("seasonal_enabled", True))
+        self.speech_bubble.set_theme(self.cfg.get("bubble_theme", "dark"))
 
         old_pack = SoundFX.sound_pack
         SoundFX.configure(

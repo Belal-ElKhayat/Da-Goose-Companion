@@ -33,6 +33,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sound_volume": 0.7,
     "sound_pack": "default",  # "default" (bundled) or "user" (APPDATA override pack)
     "chair_enabled": True,
+    "bubble_theme": "dark",  # "dark" | "light" | "high_contrast"
+    "seasonal_enabled": True,  # subtle festive hats in December / on app birthday
     # AI Settings
     "gemini_api_key_enc": "",
     "gemini_model": DEFAULT_GEMINI_MODEL,
@@ -194,6 +196,19 @@ class ConfigManager:
             cfg["allow_window_close"] = allow_close
             changed = True
 
+        # Appearance / accessibility safety settings
+        bubble_theme = str(cfg.get("bubble_theme", "dark") or "dark").strip().lower()
+        if bubble_theme not in ("dark", "light", "high_contrast"):
+            bubble_theme = "dark"
+        if cfg.get("bubble_theme") != bubble_theme:
+            cfg["bubble_theme"] = bubble_theme
+            changed = True
+        seasonal = cfg.get("seasonal_enabled", True)
+        if not isinstance(seasonal, bool):
+            seasonal = bool(seasonal)
+            cfg["seasonal_enabled"] = seasonal
+            changed = True
+
         if old_version != __version__ or cfg.get("version") != __version__:
             cfg["version"] = __version__
             changed = True
@@ -276,3 +291,25 @@ class ConfigManager:
     def clear_doomscroll_snooze(self) -> None:
         if self._config.get("doomscroll_snooze_until"):
             self.set("doomscroll_snooze_until", 0.0)
+
+    def reset_to_defaults(self) -> None:
+        """Restore default preferences while keeping secrets and consent intact.
+
+        The encrypted API key, AI consent record, and last dragged position are
+        preserved so resetting appearance/behavior never silently deletes a key
+        or revokes/forges consent.
+        """
+        preserved = {
+            key: deepcopy(self._config.get(key, DEFAULT_CONFIG[key]))
+            for key in (
+                "gemini_api_key_enc",
+                "ai_consent_version",
+                "ai_consent_granted",
+                "last_x_position",
+            )
+        }
+        fresh = deepcopy(DEFAULT_CONFIG)
+        fresh.update(preserved)
+        fresh["version"] = __version__
+        self._config = fresh
+        self.save()

@@ -427,6 +427,11 @@ class GoosePainter:
         self.is_dj_mode = False
         self.dj_beat_phase = 0.0
 
+        # Accessibility & optional seasonal touches (Settings > Appearance)
+        self.reduce_motion = False
+        self.seasonal_enabled = True
+        self.app_birthday: tuple[int, int] = (12, 20)  # v1.0.0 commit date
+
         # Animation states
         self.breathing_time = 0.0
         self.blink_progress = 0.0
@@ -526,15 +531,34 @@ class GoosePainter:
         self.idle_seconds += dt
         self.breathing_time += dt
 
+        # 0. Natural blinking (brief, eased, never while asleep or raging)
+        if self.is_blinking:
+            self.blink_progress += dt * 9.0
+            if self.blink_progress >= 1.0:
+                self.blink_progress = 0.0
+                self.is_blinking = False
+                self.next_blink_time = now + random.uniform(2.4, 5.5)
+        elif (
+            now >= self.next_blink_time
+            and self.expression != "sleeping"
+            and not self.is_super_rage
+        ):
+            self.is_blinking = True
+            self.blink_progress = 0.0
+
         # 1. Swivel Chair Physics
         if self.is_spinning:
-            self.chair_angle += self.chair_spin_velocity
-            self.chair_spin_velocity *= 0.94
-            if abs(self.chair_spin_velocity) < 0.3:
+            if self.reduce_motion:
                 self.is_spinning = False
                 self.chair_spin_velocity = 0.0
+            else:
+                self.chair_angle += self.chair_spin_velocity
+                self.chair_spin_velocity *= 0.94
+                if abs(self.chair_spin_velocity) < 0.3:
+                    self.is_spinning = False
+                    self.chair_spin_velocity = 0.0
         else:
-            ambient_swivel = math.sin(self.breathing_time * 1.5) * 14.0
+            ambient_swivel = 0.0 if self.reduce_motion else math.sin(self.breathing_time * 1.5) * 14.0
             drag_swivel = self.tilt_angle * 1.2
             target_angle = ambient_swivel + drag_swivel
             self.chair_angle += (target_angle - self.chair_angle) * 0.12
@@ -663,8 +687,8 @@ class GoosePainter:
         cy = base_rect.y() + base_rect.height() - 4.0
         painter.translate(cx, cy)
 
-        bob_y = math.sin(self.breathing_time * 2.6) * 2.0
-        if self.expression == "sleeping":
+        bob_y = 0.0 if self.reduce_motion else math.sin(self.breathing_time * 2.6) * 2.0
+        if self.expression == "sleeping" and not self.reduce_motion:
             bob_y = math.sin(self.breathing_time * 1.4) * 1.2
 
         # 1. DRAW FIXED CHAIR (Always at center floor)
@@ -726,17 +750,32 @@ class GoosePainter:
     # CHAIR
     # ------------------------------------------------------------------
     def _draw_chair_base(self, painter: QPainter):
+        # Soft contact shadow anchored to the taskbar line, then a darker
+        # wheel-base ambient occlusion ellipse directly under the casters.
+        contact = QRadialGradient(0.0, 0.0, 64.0)
+        contact.setColorAt(0.0, QColor(0, 0, 0, 78))
+        contact.setColorAt(0.62, QColor(0, 0, 0, 36))
+        contact.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(0, 0, 0, 40)))
-        painter.drawEllipse(QRectF(-48.0, -4.0, 96.0, 10.0))
+        painter.setBrush(QBrush(contact))
+        painter.drawEllipse(QRectF(-64.0, -8.0, 128.0, 18.0))
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(0, 0, 0, 48)))
+        painter.drawEllipse(QRectF(-44.0, -4.0, 88.0, 9.0))
 
         g = QLinearGradient(-6.0, 0, 6.0, 0)
         g.setColorAt(0.0, QColor("#2D3036"))
-        g.setColorAt(0.5, QColor("#7B828E"))
+        g.setColorAt(0.5, QColor("#8A929E"))
         g.setColorAt(1.0, QColor("#1F2126"))
         painter.setPen(QPen(QColor("#18191D"), 1.2))
         painter.setBrush(QBrush(g))
         painter.drawRoundedRect(QRectF(-6.0, -28.0, 12.0, 26.0), 2.5, 2.5)
+
+        # Highlight strip on the gas-lift column
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 38))
+        painter.drawRoundedRect(QRectF(-2.8, -25.0, 2.4, 18.0), 1.2, 1.2)
 
         lp = QPen(QColor("#24272D"), 3.6)
         lp.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -749,7 +788,11 @@ class GoosePainter:
         painter.setBrush(QBrush(QColor("#121417")))
         for deg in [18, 90, 162, 234, 306]:
             r = math.radians(deg)
-            painter.drawEllipse(QRectF(math.cos(r) * 35 - 3.0, math.sin(r) * 10 - 7.5, 6.0, 5.0))
+            cx, cy = math.cos(r) * 35, math.sin(r) * 10 - 7.5
+            painter.drawEllipse(QRectF(cx - 3.0, cy, 6.0, 5.0))
+            painter.setBrush(QColor(255, 255, 255, 32))
+            painter.drawEllipse(QRectF(cx - 1.4, cy + 1.0, 2.2, 1.8))
+            painter.setBrush(QColor("#121417"))
 
     def _draw_seat_cushion(self, painter: QPainter, sk: dict):
         seat_c = QColor(sk.get("chair_seat", "#22252A"))
@@ -806,6 +849,8 @@ class GoosePainter:
 
         for side in [-1, 1]:
             lx = side * 10.0
+            painter.setPen(outline)
+            painter.setBrush(QBrush(leg_c))
             painter.drawRoundedRect(QRectF(lx - 2.5, -4.0, 5.0, 16.0), 2.0, 2.0)
             painter.setBrush(QBrush(foot_c))
             fp = QPainterPath()
@@ -815,7 +860,12 @@ class GoosePainter:
             fp.quadTo(lx - side * 3.0, 20.0, lx, 12.0)
             fp.closeSubpath()
             painter.drawPath(fp)
-            painter.setBrush(QBrush(leg_c))
+            # Toe notches in the webbed foot
+            toe_pen = QPen(QColor(sk["beak_inside"]), 1.0)
+            toe_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(toe_pen)
+            painter.drawLine(QPointF(lx + side * 6.0, 16.0), QPointF(lx + side * 14.0, 17.0))
+            painter.drawLine(QPointF(lx + side * 5.0, 19.0), QPointF(lx + side * 11.0, 20.0))
 
         self._draw_goose_upper_body(painter, sk, outline)
 
@@ -835,15 +885,22 @@ class GoosePainter:
         painter.setBrush(QBrush(leg_c))
 
         # Leg 1
+        painter.setBrush(QBrush(leg_c))
         painter.drawLine(QPointF(-8.0, -8.0), QPointF(-8.0 + leg_stride_1, 10.0))
         painter.setBrush(QBrush(foot_c))
         painter.drawEllipse(QRectF(-8.0 + leg_stride_1 - 4.0, 8.0, 10.0, 6.0))
+        painter.setPen(QPen(QColor(sk["beak_inside"]), 0.9))
+        painter.drawLine(QPointF(-4.0 + leg_stride_1, 11.0), QPointF(1.0 + leg_stride_1, 12.0))
 
         # Leg 2
+        painter.setPen(outline)
         painter.setBrush(QBrush(leg_c))
         painter.drawLine(QPointF(8.0, -8.0), QPointF(8.0 + leg_stride_2, 10.0))
         painter.setBrush(QBrush(foot_c))
         painter.drawEllipse(QRectF(8.0 + leg_stride_2 - 4.0, 8.0, 10.0, 6.0))
+        painter.setPen(QPen(QColor(sk["beak_inside"]), 0.9))
+        painter.drawLine(QPointF(12.0 + leg_stride_2, 11.0), QPointF(17.0 + leg_stride_2, 12.0))
+        painter.setPen(outline)
 
         # Tilt body forward in sprint (and lunge repeatedly while pecking)
         painter.save()
@@ -862,6 +919,14 @@ class GoosePainter:
         painter.setBrush(QBrush(QColor(sk["body"])))
         painter.drawEllipse(QRectF(-34.0, -50.0, 68.0, 52.0))
 
+        # Soft lower-body shading keeps the round silhouette readable on light
+        # and dark skins without flat cartoon fills.
+        shade = QColor(sk["outline"])
+        shade.setAlpha(34)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(shade))
+        painter.drawEllipse(QRectF(-31.0, -22.0, 60.0, 22.0))
+
         # Belly highlight
         b = QPainterPath()
         b.moveTo(8.0, -40.0)
@@ -871,41 +936,67 @@ class GoosePainter:
         painter.setBrush(QBrush(QColor(sk["belly"])))
         painter.drawPath(b)
 
-        # Tail
+        # Tail with a tiny idle wag (subtle enough for reduced-motion mode)
+        wag = 0.0 if self.reduce_motion else math.sin(self.breathing_time * 2.8) * 1.6
         t = QPainterPath()
         t.moveTo(-28.0, -20.0)
-        t.quadTo(-48.0, -38.0, -40.0, -44.0)
+        t.quadTo(-48.0, -38.0 + wag, -40.0, -44.0 + wag)
         t.quadTo(-34.0, -38.0, -24.0, -28.0)
         t.closeSubpath()
         painter.setPen(outline)
         painter.setBrush(QBrush(QColor(sk["body"])))
         painter.drawPath(t)
+        painter.setPen(QPen(QColor(shade), 1.2))
+        painter.drawLine(QPointF(-36.0, -37.0 + wag), QPointF(-29.0, -30.0))
 
-        # Wing
+        # Wing (flapping in sprint, softly folded at rest with feather details)
+        wing_c = QColor(sk.get("wing", sk["body"]))
         if is_running:
-            # Flapping wings in sprint
-            flap_y = math.sin(self.run_cycle * 1.5) * 14.0
+            flap_y = 0.0 if self.reduce_motion else math.sin(self.run_cycle * 1.5) * 14.0
             w = QPainterPath()
             w.moveTo(-16.0, -32.0)
             w.quadTo(-38.0, -50.0 + flap_y, -26.0, -24.0)
             w.closeSubpath()
+            painter.setPen(outline)
+            painter.setBrush(QBrush(wing_c))
             painter.drawPath(w)
         else:
+            wing_tilt = 0.0 if self.reduce_motion else math.sin(self.breathing_time * 2.1) * 1.2
             w = QPainterPath()
             w.moveTo(-18.0, -30.0)
-            w.cubicTo(-20.0, -12.0, 12.0, -10.0, 8.0, -26.0)
+            w.cubicTo(-20.0, -12.0, 12.0, -10.0, 8.0, -26.0 + wing_tilt)
             w.quadTo(-4.0, -36.0, -18.0, -30.0)
+            painter.setPen(outline)
+            painter.setBrush(QBrush(wing_c))
             painter.drawPath(w)
+            feather_pen = QPen(QColor(shade), 1.1)
+            feather_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(feather_pen)
+            painter.drawLine(QPointF(-11.0, -25.0), QPointF(-2.0, -19.0))
+            painter.drawLine(QPointF(-9.0, -29.0), QPointF(0.0, -24.0 + wing_tilt * 0.5))
 
-        # Neck
+        # Long, graceful S-curved neck (classic goose silhouette)
         n = QPainterPath()
-        n.moveTo(8.0, -44.0)
-        n.cubicTo(20.0, -58.0, 22.0, -74.0, 16.0, -86.0)
-        n.cubicTo(12.0, -86.0, 7.0, -74.0, 4.0, -44.0)
+        n.moveTo(4.0, -42.0)
+        n.cubicTo(15.0, -52.0, 10.0, -68.0, 14.0, -82.0)
+        n.cubicTo(16.0, -90.0, 19.0, -94.0, 23.0, -92.0)
+        n.cubicTo(26.0, -78.0, 21.0, -58.0, 16.0, -42.0)
         n.closeSubpath()
         painter.setPen(outline)
         painter.setBrush(QBrush(QColor(sk["neck"])))
         painter.drawPath(n)
+        # Neck back-edge shading for volume
+        neck_shade = QColor(shade)
+        neck_shade.setAlpha(44)
+        nb = QPainterPath()
+        nb.moveTo(5.0, -43.0)
+        nb.cubicTo(15.0, -52.0, 10.0, -68.0, 14.0, -82.0)
+        nb.cubicTo(15.0, -86.0, 17.0, -89.0, 19.0, -90.0)
+        nb.cubicTo(16.0, -75.0, 15.0, -58.0, 10.0, -43.0)
+        nb.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(neck_shade))
+        painter.drawPath(nb)
 
         # Head
         hcx, hcy, hr = 16.0, -97.0, 20.0
@@ -913,11 +1004,20 @@ class GoosePainter:
         painter.setBrush(QBrush(QColor(sk["head"])))
         painter.drawEllipse(QRectF(hcx - hr, hcy - hr, hr * 2, hr * 2))
 
+        # Soft crown shading
+        crown_shade = QColor(shade)
+        crown_shade.setAlpha(26)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(crown_shade))
+        painter.drawEllipse(QRectF(hcx - 14.0, hcy - 10.0, 28.0, 26.0))
+
         # Crown tuft
         tu = QPainterPath()
         tu.moveTo(hcx - 3.0, hcy - hr + 2.0)
         tu.quadTo(hcx - 4.0, hcy - hr - 8.0, hcx + 2.0, hcy - hr - 5.0)
         tu.quadTo(hcx + 5.0, hcy - hr - 11.0, hcx + 7.0, hcy - hr)
+        painter.setPen(outline)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(tu)
 
         # Beak
@@ -927,7 +1027,7 @@ class GoosePainter:
         self._draw_face(painter, sk, outline, ex=24.0, ey=-101.0)
 
         # Accessories (Skins & Items)
-        self._draw_accessories(painter, sk)
+        self._draw_accessories(painter, sk, is_running=is_running)
 
         # 22 Idle Animations Drawer (if active)
         if self.current_idle_action and not is_running:
@@ -990,8 +1090,12 @@ class GoosePainter:
             painter.setBrush(QBrush(bk))
             painter.drawPath(bill)
 
-            painter.setPen(QPen(QColor(sk["outline"]), 1.4))
-            painter.drawLine(QPointF(bx + 6.0, by - 1.0), QPointF(bx + 11.0, by - 1.0))
+            # Orange bill sheen + nostril detail
+            sheen = QColor(255, 255, 255, 72)
+            painter.setPen(QPen(sheen, 1.3))
+            painter.drawLine(QPointF(bx + 5.0, by - 2.6), QPointF(bx + 19.0, by - 1.8))
+            painter.setPen(QPen(QColor(sk["beak_inside"]), 1.2))
+            painter.drawPoint(QPointF(bx + 11.0, by - 0.5))
 
     def _draw_rubber_duck(self, painter: QPainter, sk: dict, outline: QPen):
         painter.setPen(outline)
@@ -1579,7 +1683,24 @@ class GoosePainter:
     # ------------------------------------------------------------------
     # ACCESSORIES: CHEF, DETECTIVE, NINJA, KING, SMOKING, CODER, ETC.
     # ------------------------------------------------------------------
-    def _draw_accessories(self, painter: QPainter, sk: dict):
+    def seasonal_hat_kind(self, month_day: tuple[int, int] | None = None) -> str | None:
+        """Return the subtle seasonal hat for a (month, day), if any.
+
+        Pure helper so tests can pin dates without touching the clock.  The
+        party hat appears on the app's birthday and New Year's; a small Santa
+        hat appears December 1-26.  Skins with their own signature headgear
+        (wizard, chef, king, detective) keep it.
+        """
+        if month_day is None:
+            lt = time.localtime()
+            month_day = (lt.tm_mon, lt.tm_mday)
+        if month_day in (self.app_birthday, (12, 31), (1, 1)):
+            return "party"
+        if month_day[0] == 12 and 1 <= month_day[1] <= 26:
+            return "santa"
+        return None
+
+    def _draw_accessories(self, painter: QPainter, sk: dict, is_running: bool = False):
         acc = sk.get("accessory", "none")
 
         # Chef Cooker Toque Hat & Wooden Spoon
@@ -1677,6 +1798,63 @@ class GoosePainter:
         # DJ Turntable Deck & Headphones
         if self.is_dj_mode:
             self._draw_dj_mode(painter, sk)
+
+        # Optional seasonal touches (default ON, subtle, skipped on skins with
+        # their own headgear and while sprinting off the chair)
+        if (
+            self.seasonal_enabled
+            and not is_running
+            and acc not in ("hat", "cooker", "king", "detective")
+        ):
+            kind = self.seasonal_hat_kind()
+            if kind is not None:
+                self._draw_seasonal_hat(painter, kind)
+
+    def _draw_seasonal_hat(self, painter: QPainter, kind: str):
+        """Tiny festive headgear drawn above the goose's head (design units)."""
+        painter.save()
+        if kind == "santa":
+            # Red cap drooping to the right with a fluffy white brim & pom.
+            cap = QPainterPath()
+            cap.moveTo(3.0, -112.0)
+            cap.cubicTo(4.0, -126.0, 15.0, -132.0, 27.0, -131.0)
+            cap.cubicTo(35.0, -130.0, 41.0, -125.0, 43.0, -119.0)
+            cap.cubicTo(37.0, -119.0, 34.0, -122.0, 30.0, -121.0)
+            cap.cubicTo(24.0, -119.0, 16.0, -115.0, 5.0, -113.0)
+            cap.closeSubpath()
+            painter.setPen(QPen(QColor("#7F1D1D"), 1.3))
+            painter.setBrush(QBrush(QColor("#DC2626")))
+            painter.drawPath(cap)
+            # Brim
+            painter.setPen(QPen(QColor("#94A3B8"), 1.2))
+            painter.setBrush(QBrush(QColor("#F8FAFC")))
+            painter.drawRoundedRect(QRectF(1.5, -115.5, 32.5, 6.5), 3.2, 3.2)
+            # Pom-pom
+            painter.setPen(QPen(QColor("#CBD5E1"), 1.0))
+            painter.drawEllipse(QRectF(40.0, -123.0, 8.0, 8.0))
+            painter.setBrush(QBrush(QColor("#FFFFFF")))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QRectF(42.0, -121.5, 2.4, 2.4))
+        elif kind == "party":
+            cone = QPainterPath()
+            cone.moveTo(3.0, -111.0)
+            cone.lineTo(20.0, -137.0)
+            cone.lineTo(33.0, -111.0)
+            cone.closeSubpath()
+            painter.setPen(QPen(QColor("#4C1D95"), 1.3))
+            painter.setBrush(QBrush(QColor("#F472B6")))
+            painter.drawPath(cone)
+            # Diagonal stripes clipped visually by drawing short bands
+            painter.setPen(QPen(QColor("#FDE047"), 1.8))
+            painter.drawLine(QPointF(10.0, -117.0), QPointF(27.0, -119.5))
+            painter.drawLine(QPointF(15.0, -125.0), QPointF(23.5, -126.5))
+            # Elastic chin strap hint + pom
+            painter.setPen(QPen(QColor("#9CA3AF"), 0.9))
+            painter.drawLine(QPointF(3.0, -111.0), QPointF(0.0, -104.0))
+            painter.setPen(QPen(QColor("#B45309"), 1.0))
+            painter.setBrush(QBrush(QColor("#FBBF24")))
+            painter.drawEllipse(QRectF(16.5, -141.0, 7.0, 7.0))
+        painter.restore()
 
     def _draw_smoking_props(self, painter: QPainter):
         """Realistic classic white filtered cigarette held firmly in the beak with real flame & smoke."""

@@ -19,6 +19,7 @@ a = Analysis(
     datas=[
         (str(ROOT / "da_goose" / "data" / "scold_quips.json"), "da_goose/data"),
         (str(ROOT / "assets" / "sounds" / "default"), "assets/sounds/default"),
+        (str(ROOT / "assets" / "da_goose.ico"), "assets"),
     ],
     hiddenimports=[],
     hookspath=[],
