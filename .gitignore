@@ -1,0 +1,19 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller build junk (Do not upload builds or specs)
+build/
+dist/
+*.spec
+
+# Virtual Environments
+venv/
+env/
+ENV/
+
+# Local configuration & Secrets (PREVENTS API KEY LEAKS)
+config.json
+.env
+*.key
