@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Verify tag matches package version
+        shell: pwsh
+        run: |
+          $version = python -c "from da_goose import __version__; print(__version__)"
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          if ($version -ne $tag) { throw "Tag v$tag does not match da_goose.__version__ $version" }
+          Write-Host "Building Da Goose Companion v$version"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run tests and lint
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m ruff check .
+          python -m mypy da_goose
+          python -m pytest
+
+      - name: Build executable
+        run: python -m PyInstaller --noconfirm main.spec
+
+      # Optional Authenticode signing. Configure repository secrets:
+      #   WINDOWS_CERT_PFX_BASE64  base64 of your code-signing .pfx
+      #   WINDOWS_CERT_PASSWORD    password for the .pfx
+      # Without them this step prints a notice and the build stays unsigned.
+      - name: Sign executable (optional)
+        env:
+          CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (-not $env:CERT_PFX_B64) {
+            Write-Host "Code-signing secrets not configured; skipping Authenticode signing."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_B64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:CERT_PASSWORD "dist\DaGooseCompanion.exe"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+          Remove-Item $pfx -Force
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc "installer\DaGooseCompanion.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Generate checksums
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $portable = "dist\DaGooseCompanion-v$version-portable.exe"
+          $installer = "installer\Output\DaGooseCompanion-Setup-$version.exe"
+          Copy-Item "dist\DaGooseCompanion.exe" $portable
+          if (-not (Test-Path $installer)) { throw "Installer $installer was not produced" }
+          $files = @($portable, $installer)
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+            "$hash  $(Split-Path $f -Leaf)"
+          }
+          $lines | Set-Content -Encoding ascii "dist\SHA256SUMS.txt"
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            dist/DaGooseCompanion-${{ github.ref_name }}-portable.exe
+            installer/Output/DaGooseCompanion-Setup-*.exe
+            dist/SHA256SUMS.txt
