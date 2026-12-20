@@ -17,6 +17,7 @@ def test_defaults_are_deep_copied(tmp_path):
     assert "example" not in DEFAULT_CONFIG["doomscroll_keywords"]
     assert DEFAULT_CONFIG["doomscroll_boss_chase_enabled"] is False
     assert DEFAULT_CONFIG["tray_notifications"] is False
+    assert DEFAULT_CONFIG["sound_pack"] == "default"
 
 
 def test_save_load_roundtrip_atomic(tmp_path):
@@ -64,12 +65,25 @@ def test_legacy_migration(tmp_path):
     assert cfg.get("doomscroll_allowlist") == []
     assert cfg.get("doomscroll_keyword_thresholds") == {}
     assert cfg.get("ai_excluded_apps") == []
+    assert cfg.get("sound_pack") == "default"
     assert cfg.get("version") == __version__
 
     raw = (tmp_path / "config.json").read_text(encoding="utf-8")
     assert "legacy-secret-key" not in raw
     assert "gemini_api_key" not in json.loads(raw)
     assert cfg.get("gemini_api_key_enc")
+
+
+def test_sound_pack_config_migration_clamps_and_preserves_user(tmp_path):
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "config.json").write_text(json.dumps({"sound_pack": "weird-pack"}), encoding="utf-8")
+    assert ConfigManager(bad).get("sound_pack") == "default"
+
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "config.json").write_text(json.dumps({"sound_pack": "USER"}), encoding="utf-8")
+    assert ConfigManager(good).get("sound_pack") == "user"
 
 
 def test_api_key_encrypted_at_rest(tmp_path):

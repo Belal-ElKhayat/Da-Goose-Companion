@@ -1,16 +1,14 @@
-"""Procedural Sound Generator & Audio Player for Da Goose Companion.
+"""Sound engine for Da Goose Companion: file-backed bank + procedural fallbacks.
 
-All sounds are synthesized in memory using ``wave`` + ``struct`` (no bundled
-audio files, no extra runtime dependencies) and played via ``winsound``
-``SND_MEMORY`` on Windows.
+The primary sound source is the bundled WAV pack (and optional user override
+pack) managed by :mod:`da_goose.sound_bank`: short recordings are preloaded
+into a small ``QSoundEffect`` voice pool (or played through ``winsound`` when
+QtMultimedia is unavailable) and respect the master enable/volume settings.
 
-Section 9 improvements:
-- Goose-like nasal, reedy honks with pitch glides and subtle per-play variation.
-- Shared post-processing: DC removal, short edge fades, peak-safe loudness
-  normalization for every sound.
-- WAV byte caching for every generator, background pre-generation off the GUI
-  thread, master volume scaling, rate limiting/anti-overlap and silent failure
-  when disabled or on non-Windows platforms.
+All remaining non-honk events (bell, explosion, chomp, ticks, footsteps, ...)
+and any missing/failed WAV group fall back to the tamed in-memory synthesized
+sounds below (``wave`` + ``struct``, played via ``winsound``).  Every generator
+stays cached, volume-scaled, rate-limited and silent-safe when disabled.
 """
 
 from __future__ import annotations
@@ -33,10 +31,13 @@ except ImportError:  # pragma: no cover - non-Windows
     winsound = None  # type: ignore[assignment]
     HAS_WINSOUND = False
 
+from .sound_bank import PACK_DEFAULT, PlayStatus, SoundBank, normalize_pack
+
 log = logging.getLogger("da_goose.sound")
 
 SAMPLE_RATE = 22050
-DEFAULT_TARGET_RMS = 0.17
+# Tamed synth fallback loudness (file-backed pack handles primary honks).
+DEFAULT_TARGET_RMS = 0.15
 DEFAULT_PEAK_CAP = 0.92
 
 
@@ -191,46 +192,48 @@ def _honk_samples(
 
 
 # Specs per honk family; _variant transforms them slightly for per-play variation.
+# Durations are kept short and soft: these are fallbacks behind the WAV bank.
 _HONK_SPECS: dict[str, dict] = {
-    "whaack_loud": dict(duration=0.25, f_start=310, f_peak=590, f_end=380, peak_pos=0.20,
+    "whaack_loud": dict(duration=0.20, f_start=310, f_peak=590, f_end=380, peak_pos=0.20,
                         nasal=1.05, reed=0.45, reed_freq=72, drive=2.0, noise=0.028),
-    "whaack_deep": dict(duration=0.30, f_start=175, f_peak=330, f_end=225, peak_pos=0.24,
+    "whaack_deep": dict(duration=0.22, f_start=175, f_peak=330, f_end=225, peak_pos=0.24,
                         nasal=0.85, reed=0.50, reed_freq=55, drive=1.8, noise=0.022),
-    "whaack_high": dict(duration=0.18, f_start=520, f_peak=900, f_end=640, peak_pos=0.18,
+    "whaack_high": dict(duration=0.145, f_start=520, f_peak=900, f_end=640, peak_pos=0.18,
                         nasal=1.15, reed=0.35, reed_freq=95, drive=1.6, noise=0.02),
-    "whaack_staccato": dict(duration=0.12, f_start=420, f_peak=660, f_end=400, peak_pos=0.16,
+    "whaack_staccato": dict(duration=0.095, f_start=420, f_peak=660, f_end=400, peak_pos=0.16,
                             nasal=1.0, reed=0.45, reed_freq=85, drive=2.1, noise=0.025,
                             attack=0.005, release=0.015),
-    "whaack_warble": dict(duration=0.30, f_start=310, f_peak=540, f_end=360, peak_pos=0.22,
+    "whaack_warble": dict(duration=0.215, f_start=310, f_peak=540, f_end=360, peak_pos=0.22,
                           nasal=1.0, reed=0.50, reed_freq=65, drive=1.8, noise=0.025,
                           vibrato_rate=24.0, vibrato_cents=95.0),
-    "whaack_scandalized": dict(duration=0.28, f_start=240, f_peak=760, f_end=640, peak_pos=0.72,
+    "whaack_scandalized": dict(duration=0.21, f_start=240, f_peak=760, f_end=640, peak_pos=0.72,
                                nasal=1.05, reed=0.35, reed_freq=75, drive=1.7, noise=0.02),
-    "whaack_furious": dict(duration=0.28, f_start=480, f_peak=560, f_end=220, peak_pos=0.14,
+    "whaack_furious": dict(duration=0.21, f_start=480, f_peak=560, f_end=220, peak_pos=0.14,
                            nasal=1.1, reed=0.65, reed_freq=82, drive=3.0, noise=0.055),
-    "whaack_trumpet": dict(duration=0.34, f_start=310, f_peak=490, f_end=430, peak_pos=0.22,
+    "whaack_trumpet": dict(duration=0.25, f_start=310, f_peak=490, f_end=430, peak_pos=0.22,
                            nasal=0.65, reed=0.25, reed_freq=60, drive=1.6, noise=0.018,
                            harmonics=16),
-    "whaack_squeak": dict(duration=0.11, f_start=780, f_peak=1180, f_end=1040, peak_pos=0.45,
+    "whaack_squeak": dict(duration=0.09, f_start=780, f_peak=1180, f_end=1040, peak_pos=0.45,
                           nasal=0.55, reed=0.20, reed_freq=110, drive=1.25, noise=0.015,
                           harmonics=8),
-    "whaack_bass": dict(duration=0.38, f_start=85, f_peak=165, f_end=92, peak_pos=0.15,
+    "whaack_bass": dict(duration=0.24, f_start=85, f_peak=165, f_end=92, peak_pos=0.15,
                         nasal=0.50, reed=0.35, reed_freq=38, drive=2.1, noise=0.02,
                         harmonics=9),
 }
 
+# Keys are getter suffixes (``SoundFX.get_<key>``) so every entry resolves.
 WHAACK_NAMES: list[tuple[str, str]] = [
     ("whaack_loud", "LOUD WHAACK!"),
     ("whaack_deep", "DEEP WHAACK!"),
     ("whaack_high", "SQUEAKY WHAACK!"),
-    ("whaack_double", "DOUBLE WHAACK!"),
+    ("whaack_angry_double", "DOUBLE WHAACK!"),
     ("whaack_staccato", "PUNCHY WHACK!"),
     ("whaack_warble", "WARBLING WHA-A-CK!"),
     ("whaack_scandalized", "SCANDALIZED WHAACK?!"),
     ("whaack_furious", "FURIOUS WHAACK!"),
     ("whaack_trumpet", "TRUMPET HONK!"),
     ("whaack_squeak", "CLOWN SQUEAK!"),
-    ("whaack_bass", "BASS BOOM WHAACK!"),
+    ("whaack_bass_boom", "BASS BOOM WHAACK!"),
 ]
 
 
@@ -239,6 +242,7 @@ class SoundFX:
 
     enabled: bool = True
     volume: float = 0.7
+    sound_pack: str = PACK_DEFAULT
 
     _cached_wavs: dict[str, bytes] = {}
     _variants: dict[str, list[bytes]] = {}
@@ -256,7 +260,12 @@ class SoundFX:
     # Configuration / caching / playback
     # ------------------------------------------------------------------
     @classmethod
-    def configure(cls, enabled: bool, volume: float | None = None) -> None:
+    def configure(
+        cls,
+        enabled: bool,
+        volume: float | None = None,
+        sound_pack: object | None = None,
+    ) -> None:
         """Apply user sound settings (called at startup and on settings save)."""
         cls.enabled = bool(enabled)
         if volume is not None:
@@ -264,6 +273,13 @@ class SoundFX:
                 cls.volume = max(0.0, min(1.0, float(volume)))
             except (TypeError, ValueError):
                 cls.volume = 0.7
+        if sound_pack is not None:
+            resolved = normalize_pack(sound_pack)
+            if resolved != cls.sound_pack:
+                cls.sound_pack = resolved
+                SoundBank.invalidate()
+            else:
+                cls.sound_pack = resolved
 
     @classmethod
     def _create_wav(
@@ -548,7 +564,7 @@ class SoundFX:
                 freq = 1400.0 + math.sin(prog * math.pi) * 300.0
                 val = math.sin(2.0 * math.pi * freq * t) * math.sin(math.pi * prog)
                 samples.append(val * 0.85)
-            return cls._create_wav(samples, target_rms=0.13)
+            return cls._create_wav(samples, target_rms=0.10)
         return cls._get_cached("peep_gosling", build)
 
     @classmethod
@@ -688,7 +704,7 @@ class SoundFX:
                     t = i / SAMPLE_RATE
                     noise = (rng.random() * 2.0 - 1.0) * math.exp(-t * 85.0)
                     samples[start_i + i] += noise * 0.28
-            return cls._create_wav(samples, target_rms=0.19)
+            return cls._create_wav(samples, target_rms=0.15)
         return cls._get_cached("dj_beat", build)
 
     @classmethod
@@ -705,7 +721,7 @@ class SoundFX:
                 noise = (rng.random() * 2.0 - 1.0) * math.exp(-t * 90.0)
                 tone = math.sin(2.0 * math.pi * pitch * t) * math.exp(-t * 70.0)
                 samples.append((noise * 0.6 + tone * 0.4) * 0.85)
-            return cls._create_wav(samples, target_rms=0.11)
+            return cls._create_wav(samples, target_rms=0.09)
         return cls._get_cached("keyboard_clack", build)
 
     @classmethod
@@ -722,7 +738,7 @@ class SoundFX:
                 bubble = math.sin(2.0 * math.pi * freq * t)
                 env = math.sin(prog * math.pi) * 0.85
                 samples.append(bubble * env)
-            return cls._create_wav(samples, target_rms=0.13)
+            return cls._create_wav(samples, target_rms=0.11)
         return cls._get_cached("sip", build)
 
     @classmethod
@@ -777,15 +793,44 @@ class SoundFX:
                     click = (rng.random() * 2.0 - 1.0) * math.exp(-prog * 30.0) * 0.25
                     tone = math.sin(2.0 * math.pi * freq * t) * math.exp(-prog * 18.0)
                     samples[start_i + i] += (tone + click) * amp * math.sin(math.pi * prog)
-            return cls._create_wav(samples, target_rms=0.1)
+            return cls._create_wav(samples, target_rms=0.08)
         return cls._get_cached("capture", build)
 
     # ------------------------------------------------------------------
     # Play helpers
     # ------------------------------------------------------------------
     @classmethod
+    def _play_bank_event(cls, event: str, fallback: Callable[[], object]) -> bool:
+        """Play a SoundBank event; synth fallback only when missing/failed.
+
+        Returns True when the bank handled (or intentionally suppressed) the
+        request, False when the synthesized fallback was invoked.
+        """
+        try:
+            status = SoundBank.play_event(event)
+        except Exception:
+            log.debug("SoundBank event '%s' failed; using synth fallback", event, exc_info=True)
+            status = PlayStatus.FAILED
+        if status in (PlayStatus.DISABLED, PlayStatus.RATE_LIMITED):
+            return True
+        if status == PlayStatus.PLAYED:
+            return True
+        fallback()
+        return False
+
+    @classmethod
     def play_random_whaack(cls) -> str:
-        """Picks and plays randomly from the 11 distinct WHAACK! variations."""
+        """Plays a random honk: bank ``honk`` clip first, else 11 synth fallbacks."""
+        try:
+            status = SoundBank.play_event("honk")
+        except Exception:
+            log.debug("SoundBank honk failed; using synth fallback", exc_info=True)
+            status = PlayStatus.FAILED
+        if status in (PlayStatus.DISABLED, PlayStatus.RATE_LIMITED):
+            return ""
+        if status == PlayStatus.PLAYED:
+            last = SoundBank.last_played_file
+            return last.name if last is not None else "honk"
         key, name = random.choice(WHAACK_NAMES)
         getter = getattr(cls, f"get_{key}")
         cls.play_wav_bytes_async(getter(), key=key, min_interval=0.16)
@@ -801,8 +846,76 @@ class SoundFX:
         cls.play_honk()
 
     @classmethod
+    def play_greet(cls) -> None:
+        """Friendly greeting honk (bank ``honk_happy``)."""
+        cls._play_bank_event(
+            "greet",
+            lambda: cls.play_wav_bytes_async(cls.get_whaack_high(), key="greet", min_interval=0.4),
+        )
+
+    @classmethod
+    def play_chatter(cls) -> None:
+        """Soft idle chatter honk (bank ``honk_short``)."""
+        cls._play_bank_event(
+            "chatter",
+            lambda: cls.play_wav_bytes_async(cls.get_whaack_high(), key="chatter", min_interval=0.8),
+        )
+
+    @classmethod
     def play_scold(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_whaack_angry_double(), key="scold", min_interval=0.3)
+        """Angry scold/rampage honk (bank ``honk_angry``)."""
+        cls._play_bank_event(
+            "scold",
+            lambda: cls.play_wav_bytes_async(
+                cls.get_whaack_angry_double(), key="scold", min_interval=0.3
+            ),
+        )
+
+    @classmethod
+    def play_rampage(cls) -> None:
+        """Rampage start/turn honk (bank ``honk_angry``)."""
+        cls._play_bank_event(
+            "rampage",
+            lambda: cls.play_wav_bytes_async(
+                cls.get_whaack_furious(), key="rampage", min_interval=0.3
+            ),
+        )
+
+    @classmethod
+    def play_tackle(cls) -> None:
+        """Tackle impact: ``thud_tackle`` + angry honk."""
+        cls._play_bank_event(
+            "tackle_thud",
+            lambda: cls.play_wav_bytes_async(cls.get_whaack_bass_boom(), key="tackle_thud"),
+        )
+        cls._play_bank_event(
+            "tackle_honk",
+            lambda: cls.play_wav_bytes_async(
+                cls.get_whaack_angry_double(), key="tackle_honk", min_interval=0.3
+            ),
+        )
+
+    @classmethod
+    def play_steal(cls) -> None:
+        """Goose Heist: honk plus the synthesized bell chime."""
+        cls._play_bank_event("steal", lambda: cls.play_random_whaack())
+        cls.play_bell()
+
+    @classmethod
+    def play_nap(cls) -> None:
+        """Soft sleepy honk (bank ``honk_short``)."""
+        cls._play_bank_event(
+            "nap",
+            lambda: cls.play_wav_bytes_async(cls.get_whaack_squeak(), key="nap", min_interval=0.5),
+        )
+
+    @classmethod
+    def play_wake(cls) -> None:
+        """Waking honk (bank ``honk_short``/``honk``)."""
+        cls._play_bank_event(
+            "wake",
+            lambda: cls.play_wav_bytes_async(cls.get_whaack_loud(), key="wake", min_interval=0.5),
+        )
 
     @classmethod
     def play_chomp(cls) -> None:
@@ -818,11 +931,19 @@ class SoundFX:
 
     @classmethod
     def play_explosion(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_explosion_boom(), key="explosion")
+        """Honk bomb boom: synthesized (no derived clip exists)."""
+        cls._play_bank_event(
+            "explosion",
+            lambda: cls.play_wav_bytes_async(cls.get_explosion_boom(), key="explosion"),
+        )
 
     @classmethod
     def play_peep(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_peep_gosling(), key="peep", min_interval=0.18)
+        """Gosling peep (bank ``gosling_peep``)."""
+        cls._play_bank_event(
+            "gosling",
+            lambda: cls.play_wav_bytes_async(cls.get_peep_gosling(), key="peep", min_interval=0.18),
+        )
 
     @classmethod
     def play_snap(cls) -> None:
@@ -834,7 +955,11 @@ class SoundFX:
 
     @classmethod
     def play_dj_beat(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_dj_beat_wav(), key="dj_beat", min_interval=0.5)
+        """DJ rhythmic honk when bank clips exist, else the synth 808 beat."""
+        cls._play_bank_event(
+            "dj",
+            lambda: cls.play_wav_bytes_async(cls.get_dj_beat_wav(), key="dj_beat", min_interval=0.5),
+        )
 
     @classmethod
     def play_keyboard_clack(cls) -> None:
@@ -854,4 +979,8 @@ class SoundFX:
 
     @classmethod
     def play_capture(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_capture_wav(), key="capture", min_interval=0.4)
+        """Screen-peek capture indicator (bank ``capture_blip``)."""
+        cls._play_bank_event(
+            "capture",
+            lambda: cls.play_wav_bytes_async(cls.get_capture_wav(), key="capture", min_interval=0.4),
+        )

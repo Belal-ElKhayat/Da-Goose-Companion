@@ -18,6 +18,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(ROOT / "da_goose" / "data" / "scold_quips.json"), "da_goose/data"),
+        (str(ROOT / "assets" / "sounds" / "default"), "assets/sounds/default"),
     ],
     hiddenimports=[],
     hookspath=[],

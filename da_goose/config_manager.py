@@ -31,6 +31,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "always_on_top": True,
     "sound_enabled": True,
     "sound_volume": 0.7,
+    "sound_pack": "default",  # "default" (bundled) or "user" (APPDATA override pack)
     "chair_enabled": True,
     # AI Settings
     "gemini_api_key_enc": "",
@@ -159,6 +160,13 @@ class ConfigManager:
         vol = max(0.0, min(1.0, vol))
         if cfg.get("sound_volume") != vol:
             cfg["sound_volume"] = vol
+            changed = True
+
+        pack = str(cfg.get("sound_pack", "default") or "default").strip().lower()
+        if pack not in ("default", "user"):
+            pack = "default"
+        if cfg.get("sound_pack") != pack:
+            cfg["sound_pack"] = pack
             changed = True
 
         if old_version != __version__ or cfg.get("version") != __version__:

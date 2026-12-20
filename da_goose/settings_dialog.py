@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QFont
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -314,9 +314,25 @@ class SettingsDialog(QDialog):
         vol_row.addWidget(self.volume_sl)
         vol_row.addWidget(self.volume_lbl)
         self.test_sound_btn = QPushButton("Test Honk")
+        self.test_sound_btn.setToolTip("Play a greeting honk with the current volume and sound pack")
         self.test_sound_btn.clicked.connect(self._test_sound)
         vol_row.addWidget(self.test_sound_btn)
         sound_form.addRow("Volume:", vol_row)
+
+        pack_row = QHBoxLayout()
+        self.pack_combo = QComboBox()
+        self.pack_combo.addItem("Bundled default pack", "default")
+        self.pack_combo.addItem("My override folder (APPDATA)", "user")
+        self.pack_combo.setToolTip(
+            "User pack reads WAV files from %APPDATA%\\DaGooseCompanion\\sounds\\ and\n"
+            "falls back to bundled sounds for groups you have not supplied."
+        )
+        pack_row.addWidget(self.pack_combo, 1)
+        self.open_sounds_btn = QPushButton("Open Folder")
+        self.open_sounds_btn.setToolTip("Open the user sound override folder")
+        self.open_sounds_btn.clicked.connect(self._open_sounds_folder)
+        pack_row.addWidget(self.open_sounds_btn)
+        sound_form.addRow("Sound pack:", pack_row)
         ap_l.addWidget(sound_box)
 
         window_box = QGroupBox("Window & Startup")
@@ -374,6 +390,8 @@ class SettingsDialog(QDialog):
         enabled = self.sound_cb.isChecked()
         self.volume_sl.setEnabled(enabled)
         self.test_sound_btn.setEnabled(enabled)
+        self.pack_combo.setEnabled(enabled)
+        self.open_sounds_btn.setEnabled(enabled)
 
     def _open_consent(self):
         dlg = FirstRunConsentDialog(self)
@@ -411,9 +429,19 @@ class SettingsDialog(QDialog):
                 log.debug("Could not clear monitor snooze", exc_info=True)
         self.snooze_lbl.setText("Not snoozed")
 
+    def _open_sounds_folder(self):
+        from .sound_bank import ensure_user_sounds_dir
+
+        path = ensure_user_sounds_dir()
+        try:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        except Exception:
+            log.debug("Could not open user sounds folder", exc_info=True)
+
     def _test_sound(self):
-        SoundFX.configure(self.sound_cb.isChecked(), self.volume_sl.value() / 100.0)
-        SoundFX.play_random_whaack()
+        pack = self.pack_combo.currentData() or "default"
+        SoundFX.configure(self.sound_cb.isChecked(), self.volume_sl.value() / 100.0, pack)
+        SoundFX.play_greet()
 
     def _test_key(self):
         key = self.api_key.text().strip()
@@ -499,6 +527,9 @@ class SettingsDialog(QDialog):
         vol = max(0, min(100, round(float(c.get("sound_volume", 0.7)) * 100)))
         self.volume_sl.setValue(vol)
         self.volume_lbl.setText(f"{vol}%")
+        pack = c.get("sound_pack", "default")
+        pack_idx = self.pack_combo.findData(pack)
+        self.pack_combo.setCurrentIndex(pack_idx if pack_idx >= 0 else 0)
         self._sync_sound_controls()
 
         self.top_cb.setChecked(c.get("always_on_top", True))
@@ -550,6 +581,7 @@ class SettingsDialog(QDialog):
             "goose_scale": round(self.scale_sl.value() / 10.0, 1),
             "sound_enabled": self.sound_cb.isChecked(),
             "sound_volume": round(self.volume_sl.value() / 100.0, 2),
+            "sound_pack": self.pack_combo.currentData() or "default",
             "always_on_top": self.top_cb.isChecked(),
             "tray_notifications": self.notify_cb.isChecked(),
         }, auto_save=False)
@@ -565,6 +597,10 @@ class SettingsDialog(QDialog):
                     "Windows did not allow updating the startup entry. You can add Da Goose manually in Task Manager → Startup Apps.",
                 )
 
-        SoundFX.configure(self.cfg.get("sound_enabled", True), self.cfg.get("sound_volume", 0.7))
+        SoundFX.configure(
+            self.cfg.get("sound_enabled", True),
+            self.cfg.get("sound_volume", 0.7),
+            self.cfg.get("sound_pack", "default"),
+        )
         self.accept()
         self.settings_applied.emit()

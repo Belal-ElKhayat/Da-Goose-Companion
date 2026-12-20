@@ -36,6 +36,7 @@ from .dialogs import AboutDialog
 from .goose_painter import SKINS, GoosePainter
 from .logging_setup import open_log_folder
 from .settings_dialog import SettingsDialog
+from .sound_bank import SoundBank
 from .sound_effects import SoundFX
 from .speech_bubble import SpeechBubble
 from .updater import UpdateCheckWorker
@@ -556,7 +557,7 @@ class GooseWindow(QWidget):
     # ------------------------------------------------------------------
     def _greet(self):
         skin_name = self.painter_engine.skin.get("name", "Da Goose")
-        SoundFX.play_random_whaack()
+        SoundFX.play_greet()
         self.say(f"WHAACK! {skin_name} is on duty on your taskbar!", duration_sec=5.0)
 
     def _current_screen(self, *, prefer_cursor: bool = False):
@@ -811,11 +812,11 @@ class GooseWindow(QWidget):
                 if self.painter_engine.goose_off_x > 90.0:
                     self._rampage_direction = -1.0
                     self.painter_engine.sprint_dir = -1.0
-                    SoundFX.play_random_whaack()
+                    SoundFX.play_rampage()
                 elif self.painter_engine.goose_off_x < -90.0:
                     self._rampage_direction = 1.0
                     self.painter_engine.sprint_dir = 1.0
-                    SoundFX.play_random_whaack()
+                    SoundFX.play_rampage()
 
                 if not self._rampage_close_attempted and now - self._rampage_start_time >= 4.0:
                     self._rampage_close_attempted = True
@@ -1020,8 +1021,7 @@ class GooseWindow(QWidget):
         self.monitor.reset_timer()
         self.painter_engine.is_off_chair = False
         self.painter_engine.goose_off_x = 0.0
-        SoundFX.play_peep()
-        SoundFX.play_random_whaack()
+        SoundFX.play_tackle()
         self.say("OOF! You tackled me! FINE! But close that doomscroll tab! 🪿", duration_sec=6.0)
 
     def _return_rampaging_goose(self):
@@ -1044,7 +1044,7 @@ class GooseWindow(QWidget):
         self.painter_engine.trigger_steal_item(item)
         self._theft_direction = 1.0
         self.painter_engine.goose_off_x = 0.0
-        SoundFX.play_random_whaack()
+        SoundFX.play_steal()
         self.say(f"WHAACK! I stole your {item}! Click me if you want it back! 🪿💨", duration_sec=6.0)
 
     def _trigger_super_rage(self):
@@ -1083,7 +1083,7 @@ class GooseWindow(QWidget):
         self._touch()
         self.painter_engine.is_dj_mode = not self.painter_engine.is_dj_mode
         if self.painter_engine.is_dj_mode:
-            SoundFX.play_random_whaack()
+            SoundFX.play_dj_beat()
             self.say("🎧 DJ GOOSE IN THE HOUSE! Drop the beat! 🪿🎶", duration_sec=5.0)
         else:
             self.say("DJ Goose signed off the decks.", duration_sec=3.0)
@@ -1121,6 +1121,7 @@ class GooseWindow(QWidget):
         if self.painter_engine.expression in ("idle",) and not self.speech_bubble.is_bubble_visible:
             skin_key = self.painter_engine.skin_key
             pool = SKIN_QUIPS.get(skin_key, SKIN_QUIPS.get("classic", IDLE_QUIPS))
+            SoundFX.play_chatter()
             self.say(random.choice(pool), duration_sec=6.0)
         # Re-arm chatter timer for frequent lively company (22 to 45 seconds)
         if not self._is_paused():
@@ -1147,6 +1148,7 @@ class GooseWindow(QWidget):
         self._manually_sleeping = True
         self.painter_engine.set_expression("sleeping")
         self.speech_bubble.hide_bubble()
+        SoundFX.play_nap()
         if not self._is_paused():
             self.anim_timer.setInterval(90)
 
@@ -1154,7 +1156,7 @@ class GooseWindow(QWidget):
         self._manually_sleeping = False
         self._touch()
         self.painter_engine.set_expression("idle")
-        SoundFX.play_random_whaack()
+        SoundFX.play_wake()
 
     # ------------------------------------------------------------------
     # AI SCREEN PEEKER (Gemini 3.8 Flash)
@@ -1431,10 +1433,15 @@ class GooseWindow(QWidget):
             greeting = SKIN_SWITCH_GREETINGS.get(new_skin, f"WHAACK! Switched to {new_skin}! 🪿")
             self.say(greeting, duration_sec=4.5)
 
+        old_pack = SoundFX.sound_pack
         SoundFX.configure(
             bool(self.cfg.get("sound_enabled", True)),
             float(self.cfg.get("sound_volume", 0.7)),
+            self.cfg.get("sound_pack", "default"),
         )
+        if SoundFX.sound_pack != old_pack:
+            SoundBank.preload_async()
+            QTimer.singleShot(0, SoundBank.warm_up)
         self._update_monitor_settings()
         self._update_ai_timer()
 

@@ -15,6 +15,7 @@ from .constants import AI_CONSENT_VERSION
 from .dialogs import FirstRunConsentDialog
 from .goose_window import GooseWindow, create_tray_icon
 from .logging_setup import setup_logging
+from .sound_bank import SoundBank
 from .sound_effects import SoundFX
 
 log = logging.getLogger("da_goose.app")
@@ -89,10 +90,13 @@ def main() -> int:
     SoundFX.configure(
         bool(config.get("sound_enabled", True)),
         float(config.get("sound_volume", 0.7)),
+        config.get("sound_pack", "default"),
     )
     SoundFX.preload_async()
+    SoundBank.preload_async()
 
     goose = GooseWindow(config)
+    QTimer.singleShot(0, SoundBank.warm_up)
     app.aboutToQuit.connect(goose._cleanup)
     goose.show()
 
