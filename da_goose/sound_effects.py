@@ -1,701 +1,857 @@
 """Procedural Sound Generator & Audio Player for Da Goose Companion.
-Generates 12+ distinct comical 'WHAACK!' honks, bell rings, lighter flicks,
-explosion booms, and crumb crunches in memory using Python's wave + struct modules.
-Zero external audio files required!
+
+All sounds are synthesized in memory using ``wave`` + ``struct`` (no bundled
+audio files, no extra runtime dependencies) and played via ``winsound``
+``SND_MEMORY`` on Windows.
+
+Section 9 improvements:
+- Goose-like nasal, reedy honks with pitch glides and subtle per-play variation.
+- Shared post-processing: DC removal, short edge fades, peak-safe loudness
+  normalization for every sound.
+- WAV byte caching for every generator, background pre-generation off the GUI
+  thread, master volume scaling, rate limiting/anti-overlap and silent failure
+  when disabled or on non-Windows platforms.
 """
 
+from __future__ import annotations
+
 import io
+import logging
 import math
 import random
 import struct
 import threading
+import time
 import wave
-from typing import Dict, List, Optional
+from collections.abc import Callable, Sequence
 
 try:
     import winsound
+
     HAS_WINSOUND = True
-except ImportError:
+except ImportError:  # pragma: no cover - non-Windows
+    winsound = None  # type: ignore[assignment]
     HAS_WINSOUND = False
+
+log = logging.getLogger("da_goose.sound")
+
+SAMPLE_RATE = 22050
+DEFAULT_TARGET_RMS = 0.17
+DEFAULT_PEAK_CAP = 0.92
+
+
+# ---------------------------------------------------------------------------
+# Pure synthesis helpers
+# ---------------------------------------------------------------------------
+def _smoothstep(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _finalize_samples(
+    samples: Sequence[float],
+    sample_rate: int = SAMPLE_RATE,
+    target_rms: float = DEFAULT_TARGET_RMS,
+    peak_cap: float = DEFAULT_PEAK_CAP,
+) -> list[float]:
+    """Remove DC, fade edges and normalize loudness without clipping."""
+    n = len(samples)
+    if n == 0:
+        return []
+    data = [float(s) for s in samples]
+    mean = sum(data) / n
+    if abs(mean) > 1e-12:
+        data = [s - mean for s in data]
+
+    # Short edge fades guarantee zero start/end and remove clicks/pops.
+    fade_in = max(1, min(n // 4, int(0.002 * sample_rate)))
+    fade_out = max(1, min(n // 3, int(0.008 * sample_rate)))
+    for i in range(fade_in):
+        data[i] *= _smoothstep(i / fade_in)
+    for i in range(fade_out):
+        data[n - 1 - i] *= _smoothstep(i / fade_out)
+
+    peak = max(abs(s) for s in data)
+    if peak < 1e-9:
+        return [0.0] * n
+    rms = math.sqrt(sum(s * s for s in data) / n)
+    target_rms = max(0.01, min(0.5, target_rms))
+    peak_cap = max(0.05, min(0.98, peak_cap))
+    gain = peak_cap / peak
+    if rms > 1e-9:
+        gain = min(gain, target_rms / rms)
+    return [max(-peak_cap, min(peak_cap, s * gain)) for s in data]
+
+
+def _create_wav_from_samples(
+    samples: Sequence[float],
+    sample_rate: int = SAMPLE_RATE,
+    target_rms: float = DEFAULT_TARGET_RMS,
+    peak_cap: float = DEFAULT_PEAK_CAP,
+) -> bytes:
+    final = _finalize_samples(samples, sample_rate, target_rms, peak_cap)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        int_samples = [int(max(-1.0, min(1.0, s)) * 32760) for s in final]
+        data = struct.pack(f"<{len(int_samples)}h", *int_samples)
+        wav_file.writeframes(data)
+    return buf.getvalue()
+
+
+def _honk_samples(
+    *,
+    duration: float,
+    f_start: float,
+    f_peak: float,
+    f_end: float,
+    peak_pos: float = 0.22,
+    attack: float = 0.012,
+    release: float = 0.025,
+    nasal: float = 1.0,
+    reed: float = 0.4,
+    reed_freq: float = 70.0,
+    vibrato_rate: float = 0.0,
+    vibrato_cents: float = 0.0,
+    drive: float = 1.8,
+    noise: float = 0.025,
+    harmonics: int = 12,
+    variant: int = 1,
+    seed: int = 1,
+    sample_rate: int = SAMPLE_RATE,
+) -> list[float]:
+    """Synthesize one goose-like honk.
+
+    A real goose honk is nasal and reedy: a strong pitch glide, harmonic
+    energy shaped by nasal formants (~850 Hz, ~2300 Hz, ~3500 Hz), a fast
+    amplitude "reed" flutter and a little breath noise.
+    """
+    # Subtle deterministic variation per variant (-1, 0, +1).
+    shift = (variant - 1) * 0.035
+    pitch_scale = 1.0 + shift
+    duration_scale = 1.0 + (variant - 1) * 0.025
+    dur = max(0.04, duration * duration_scale)
+    num_samples = int(sample_rate * dur)
+    rng = random.Random(seed * 7919 + variant * 104729)
+    two_pi = 2.0 * math.pi
+    phase = 0.0
+    samples: list[float] = []
+
+    for i in range(num_samples):
+        t = i / sample_rate
+        prog = t / dur
+
+        # Smooth pitch glide: start -> nasal peak -> falling end.
+        if prog < peak_pos:
+            u = _smoothstep(prog / max(peak_pos, 1e-4))
+            freq = f_start + (f_peak - f_start) * u
+        else:
+            u = _smoothstep((prog - peak_pos) / max(1.0 - peak_pos, 1e-4))
+            freq = f_peak + (f_end - f_peak) * u
+        freq *= pitch_scale
+        if vibrato_rate > 0.0 and vibrato_cents:
+            freq *= 2.0 ** ((vibrato_cents / 1200.0) * math.sin(two_pi * vibrato_rate * t))
+        phase += two_pi * freq / sample_rate
+
+        # Nasal/reedy harmonic stack shaped by formant resonances.
+        value = 0.0
+        for k in range(1, harmonics + 1):
+            hf = k * freq
+            if hf > sample_rate * 0.46:
+                break
+            formant = (
+                1.0
+                + nasal * 1.35 * math.exp(-((hf - 850.0) / 420.0) ** 2)
+                + nasal * 0.80 * math.exp(-((hf - 2300.0) / 700.0) ** 2)
+                + nasal * 0.35 * math.exp(-((hf - 3500.0) / 950.0) ** 2)
+            )
+            # Slightly roll off upper harmonics for a reedy rather than buzzy tone.
+            amp = (1.0 / (k ** 1.12)) * formant
+            value += amp * math.sin(k * phase + 0.11 * k * k)
+
+        # Reed flutter (fast amplitude modulation) + slight subharmonic growl.
+        if reed:
+            flutter = math.sin(two_pi * reed_freq * t + 0.5 * math.sin(two_pi * reed_freq * 0.5 * t))
+            value *= 1.0 + reed * 0.32 * flutter
+
+        # Mild saturation adds honk-y edge without raw hard clipping.
+        value = math.tanh(drive * value * 0.55)
+        if noise:
+            value += (rng.random() * 2.0 - 1.0) * noise * (0.4 + 0.6 * prog)
+
+        env = _smoothstep(t / max(attack, 1e-4)) if t < attack else 1.0
+        if t > dur - release:
+            env *= _smoothstep((dur - t) / max(release, 1e-4))
+        # Gentle body decay so the honk settles naturally.
+        env *= 1.0 - 0.18 * prog
+        samples.append(value * env)
+    return samples
+
+
+# Specs per honk family; _variant transforms them slightly for per-play variation.
+_HONK_SPECS: dict[str, dict] = {
+    "whaack_loud": dict(duration=0.25, f_start=310, f_peak=590, f_end=380, peak_pos=0.20,
+                        nasal=1.05, reed=0.45, reed_freq=72, drive=2.0, noise=0.028),
+    "whaack_deep": dict(duration=0.30, f_start=175, f_peak=330, f_end=225, peak_pos=0.24,
+                        nasal=0.85, reed=0.50, reed_freq=55, drive=1.8, noise=0.022),
+    "whaack_high": dict(duration=0.18, f_start=520, f_peak=900, f_end=640, peak_pos=0.18,
+                        nasal=1.15, reed=0.35, reed_freq=95, drive=1.6, noise=0.02),
+    "whaack_staccato": dict(duration=0.12, f_start=420, f_peak=660, f_end=400, peak_pos=0.16,
+                            nasal=1.0, reed=0.45, reed_freq=85, drive=2.1, noise=0.025,
+                            attack=0.005, release=0.015),
+    "whaack_warble": dict(duration=0.30, f_start=310, f_peak=540, f_end=360, peak_pos=0.22,
+                          nasal=1.0, reed=0.50, reed_freq=65, drive=1.8, noise=0.025,
+                          vibrato_rate=24.0, vibrato_cents=95.0),
+    "whaack_scandalized": dict(duration=0.28, f_start=240, f_peak=760, f_end=640, peak_pos=0.72,
+                               nasal=1.05, reed=0.35, reed_freq=75, drive=1.7, noise=0.02),
+    "whaack_furious": dict(duration=0.28, f_start=480, f_peak=560, f_end=220, peak_pos=0.14,
+                           nasal=1.1, reed=0.65, reed_freq=82, drive=3.0, noise=0.055),
+    "whaack_trumpet": dict(duration=0.34, f_start=310, f_peak=490, f_end=430, peak_pos=0.22,
+                           nasal=0.65, reed=0.25, reed_freq=60, drive=1.6, noise=0.018,
+                           harmonics=16),
+    "whaack_squeak": dict(duration=0.11, f_start=780, f_peak=1180, f_end=1040, peak_pos=0.45,
+                          nasal=0.55, reed=0.20, reed_freq=110, drive=1.25, noise=0.015,
+                          harmonics=8),
+    "whaack_bass": dict(duration=0.38, f_start=85, f_peak=165, f_end=92, peak_pos=0.15,
+                        nasal=0.50, reed=0.35, reed_freq=38, drive=2.1, noise=0.02,
+                        harmonics=9),
+}
+
+WHAACK_NAMES: list[tuple[str, str]] = [
+    ("whaack_loud", "LOUD WHAACK!"),
+    ("whaack_deep", "DEEP WHAACK!"),
+    ("whaack_high", "SQUEAKY WHAACK!"),
+    ("whaack_double", "DOUBLE WHAACK!"),
+    ("whaack_staccato", "PUNCHY WHACK!"),
+    ("whaack_warble", "WARBLING WHA-A-CK!"),
+    ("whaack_scandalized", "SCANDALIZED WHAACK?!"),
+    ("whaack_furious", "FURIOUS WHAACK!"),
+    ("whaack_trumpet", "TRUMPET HONK!"),
+    ("whaack_squeak", "CLOWN SQUEAK!"),
+    ("whaack_bass", "BASS BOOM WHAACK!"),
+]
 
 
 class SoundFX:
-    """Generates and plays dynamic sound effects."""
+    """Generates and plays dynamic sound effects with safe caching/limiting."""
 
-    _cached_wavs: Dict[str, bytes] = {}
+    enabled: bool = True
+    volume: float = 0.7
+
+    _cached_wavs: dict[str, bytes] = {}
+    _variants: dict[str, list[bytes]] = {}
+    _volume_cache: dict[tuple[str, int], bytes] = {}
+    _lock = threading.RLock()
+
+    # Playback coordination
+    _playing: bool = False
+    _last_play: float = 0.0
+    _last_play_by_key: dict[str, float] = {}
+    MIN_GLOBAL_INTERVAL = 0.07
+    MIN_KEY_INTERVAL = 0.12
+
+    # ------------------------------------------------------------------
+    # Configuration / caching / playback
+    # ------------------------------------------------------------------
+    @classmethod
+    def configure(cls, enabled: bool, volume: float | None = None) -> None:
+        """Apply user sound settings (called at startup and on settings save)."""
+        cls.enabled = bool(enabled)
+        if volume is not None:
+            try:
+                cls.volume = max(0.0, min(1.0, float(volume)))
+            except (TypeError, ValueError):
+                cls.volume = 0.7
 
     @classmethod
-    def _create_wav(cls, samples: list, sample_rate: int = 22050) -> bytes:
-        """Converts raw float samples (-1.0 to 1.0) into in-memory WAV byte string."""
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wav_file:
-            wav_file.setnchannels(1)  # Mono
-            wav_file.setsampwidth(2)  # 16-bit
-            wav_file.setframerate(sample_rate)
-            int_samples = [int(max(-1.0, min(1.0, s)) * 32760) for s in samples]
-            data = struct.pack(f"<{len(int_samples)}h", *int_samples)
-            wav_file.writeframes(data)
-        return buf.getvalue()
+    def _create_wav(
+        cls,
+        samples: Sequence[float],
+        sample_rate: int = SAMPLE_RATE,
+        target_rms: float = DEFAULT_TARGET_RMS,
+        peak_cap: float = DEFAULT_PEAK_CAP,
+    ) -> bytes:
+        return _create_wav_from_samples(samples, sample_rate, target_rms, peak_cap)
 
-    # -------------------------------------------------------------------------
-    # 12+ DIVERSE PROCEDURAL "WHAACK!" HONK SYNTHESIZERS
-    # -------------------------------------------------------------------------
+    @classmethod
+    def _get_cached(cls, key: str, generator: Callable[[], bytes]) -> bytes:
+        with cls._lock:
+            cached = cls._cached_wavs.get(key)
+        if cached is not None:
+            return cached
+        wav = generator()
+        with cls._lock:
+            existing = cls._cached_wavs.get(key)
+            if existing is not None:
+                return existing
+            cls._cached_wavs[key] = wav
+        return wav
+
+    @classmethod
+    def _get_variants(cls, key: str, builder: Callable[[int], bytes]) -> list[bytes]:
+        with cls._lock:
+            cached = cls._variants.get(key)
+        if cached is not None:
+            return cached
+        variants = [builder(idx) for idx in range(3)]
+        with cls._lock:
+            existing = cls._variants.get(key)
+            if existing is not None:
+                return existing
+            cls._variants[key] = variants
+        return variants
+
+    @classmethod
+    def _scale_wav_volume(cls, key: str, wav_data: bytes) -> bytes:
+        """Scale 16-bit PCM by the master volume, cached per volume percent."""
+        pct = int(round(max(0.0, min(1.0, cls.volume)) * 100))
+        if pct >= 100:
+            return wav_data
+        if pct <= 0:
+            return b""
+        cache_key = (key, pct)
+        with cls._lock:
+            cached = cls._volume_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            with wave.open(io.BytesIO(wav_data), "rb") as reader:
+                channels = reader.getnchannels()
+                width = reader.getsampwidth()
+                rate = reader.getframerate()
+                frames = reader.readframes(reader.getnframes())
+            if width != 2:
+                return wav_data
+            count = len(frames) // 2
+            values = struct.unpack(f"<{count}h", frames[: count * 2])
+            factor = pct / 100.0
+            scaled = [max(-32768, min(32767, int(v * factor))) for v in values]
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as writer:
+                writer.setnchannels(channels)
+                writer.setsampwidth(2)
+                writer.setframerate(rate)
+                writer.writeframes(struct.pack(f"<{len(scaled)}h", *scaled))
+            result = buf.getvalue()
+        except Exception:
+            log.debug("Could not scale WAV volume; playing original", exc_info=True)
+            return wav_data
+        with cls._lock:
+            if len(cls._volume_cache) > 128:
+                cls._volume_cache.clear()
+            cls._volume_cache[cache_key] = result
+        return result
+
+    @classmethod
+    def play_wav_bytes_async(
+        cls,
+        wav_data: bytes,
+        key: str | None = None,
+        *,
+        min_interval: float | None = None,
+    ) -> bool:
+        """Play WAV asynchronously; fail silently when disabled/non-Windows.
+
+        Returns True when playback was scheduled.  A global anti-overlap guard
+        and per-sound rate limit keep rapid triggers from spamming/cutting each
+        other off.
+        """
+        if not HAS_WINSOUND or winsound is None or not wav_data:
+            return False
+        if not cls.enabled or cls.volume <= 0.0:
+            return False
+
+        now = time.monotonic()
+        interval = cls.MIN_KEY_INTERVAL if min_interval is None else max(0.0, min_interval)
+        with cls._lock:
+            if cls._playing:
+                return False
+            if now - cls._last_play < cls.MIN_GLOBAL_INTERVAL:
+                return False
+            if key and now - cls._last_play_by_key.get(key, 0.0) < interval:
+                return False
+            cls._playing = True
+            cls._last_play = now
+            if key:
+                cls._last_play_by_key[key] = now
+
+        def _worker():
+            try:
+                data = cls._scale_wav_volume(key or "anon", wav_data)
+                if data:
+                    winsound.PlaySound(data, winsound.SND_MEMORY)
+            except Exception:
+                log.debug("Sound playback failed silently", exc_info=True)
+            finally:
+                with cls._lock:
+                    cls._playing = False
+
+        try:
+            threading.Thread(target=_worker, daemon=True, name="DaGooseSound").start()
+        except Exception:
+            with cls._lock:
+                cls._playing = False
+            log.debug("Could not start sound thread", exc_info=True)
+            return False
+        return True
+
+    @classmethod
+    def preload(cls) -> None:
+        """Generate and cache all sounds (safe to call from a background thread)."""
+        cls.get_whaack_loud()
+        cls.get_whaack_deep()
+        cls.get_whaack_high()
+        cls.get_whaack_angry_double()
+        cls.get_whaack_staccato()
+        cls.get_whaack_warble()
+        cls.get_whaack_scandalized()
+        cls.get_whaack_furious()
+        cls.get_whaack_trumpet()
+        cls.get_whaack_squeak()
+        cls.get_whaack_bass_boom()
+        cls.get_peep_gosling()
+        cls.get_bell_ding()
+        cls.get_explosion_boom()
+        cls.get_chomp_wav()
+        cls.get_lighter_wav()
+        cls.get_snap_wav()
+        cls.get_pop_wav()
+        cls.get_dj_beat_wav()
+        cls.get_keyboard_clack_wav()
+        cls.get_sip_wav()
+        cls.get_laser_blast_wav()
+        cls.get_megaphone_wav()
+        cls.get_capture_wav()
+
+    @classmethod
+    def preload_async(cls) -> None:
+        """Pre-generate WAV bytes off the GUI thread at startup."""
+        def _run():
+            try:
+                cls.preload()
+            except Exception:
+                log.debug("Sound preload failed", exc_info=True)
+
+        try:
+            threading.Thread(target=_run, daemon=True, name="DaGooseSoundPreload").start()
+        except Exception:
+            log.debug("Could not start sound preload thread", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # Procedural "WHAACK!" honk synthesizers (varied per play)
+    # ------------------------------------------------------------------
+    @classmethod
+    def _honk_variants(cls, kind: str, builder: Callable[[int], bytes]) -> list[bytes]:
+        return cls._get_variants(kind, builder)
+
+    @classmethod
+    def _make_single_honk(cls, kind: str, variant: int) -> bytes:
+        spec = dict(_HONK_SPECS[kind])
+        stable_seed = sum((i + 1) * ord(ch) for i, ch in enumerate(kind)) % 9973 + 17
+        samples = _honk_samples(variant=variant, seed=stable_seed, **spec)
+        return cls._create_wav(samples)
+
     @classmethod
     def get_whaack_loud(cls) -> bytes:
-        """Classic loud comical WHAACK! Sharp attack, nasal screech, brass decay."""
-        if "whaack_loud" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_loud"]
-
-        sample_rate = 22050
-        duration = 0.24
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-
-            # 'Whaack' vowel formant sweep: starts at 400Hz ('Wh'), shoots up to 740Hz ('AA'), drops to 620Hz ('CK')
-            if prog < 0.20:
-                freq = 380.0 + (prog / 0.20) * 360.0
-            elif prog < 0.70:
-                freq = 740.0 - ((prog - 0.20) / 0.50) * 80.0
-            else:
-                freq = 660.0 - ((prog - 0.70) / 0.30) * 90.0
-
-            phase = 2.0 * math.pi * freq * t
-
-            # Comical nasal timbre: strong 1st, 2nd, 3rd harmonics + sharp edge
-            val = (
-                0.48 * math.sin(phase) +
-                0.32 * math.sin(2.0 * phase) +
-                0.16 * math.sin(3.0 * phase) +
-                0.08 * math.sin(4.0 * phase)
-            )
-
-            # Fast punchy attack
-            env = (prog / 0.08) if prog < 0.08 else math.exp(-4.2 * (prog - 0.08))
-            samples.append(val * env * 0.98)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_loud"] = wav
-        return wav
+        """Classic loud comical WHAACK! Strong nasal formant + descending glide."""
+        variants = cls._honk_variants("whaack_loud", lambda v: cls._make_single_honk("whaack_loud", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_deep(cls) -> bytes:
-        """Deep, grumpy, authoritative WHAACK!"""
-        if "whaack_deep" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_deep"]
-
-        sample_rate = 22050
-        duration = 0.28
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 280.0 + math.sin(prog * math.pi * 0.9) * 180.0
-            phase = 2.0 * math.pi * freq * t
-            val = 0.55 * math.sin(phase) + 0.35 * math.sin(2.0 * phase) + 0.15 * math.sin(3.0 * phase)
-            env = (prog / 0.07) if prog < 0.07 else math.exp(-3.5 * (prog - 0.07))
-            samples.append(val * env * 0.96)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_deep"] = wav
-        return wav
+        """Deep, grumpy, authoritative WHAACK! Lower pitch with reedy growl."""
+        variants = cls._honk_variants("whaack_deep", lambda v: cls._make_single_honk("whaack_deep", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_high(cls) -> bytes:
         """High-pitched, startled squeaky WHAACK!"""
-        if "whaack_high" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_high"]
-
-        sample_rate = 22050
-        duration = 0.18
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 600.0 + (prog ** 0.5) * 420.0
-            phase = 2.0 * math.pi * freq * t
-            val = 0.60 * math.sin(phase) + 0.30 * math.sin(2.0 * phase) + 0.10 * math.sin(4.0 * phase)
-            env = math.exp(-6.0 * prog) if prog > 0.05 else (prog / 0.05)
-            samples.append(val * env * 0.95)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_high"] = wav
-        return wav
+        variants = cls._honk_variants("whaack_high", lambda v: cls._make_single_honk("whaack_high", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_angry_double(cls) -> bytes:
         """Rapid double fire: WHAACK-WHAACK!"""
-        if "whaack_double" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_double"]
-
-        sample_rate = 22050
-        duration = 0.36
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            if t < 0.15:
-                p = t / 0.15
-                f = 500.0 + p * 220.0
-                env = math.sin(math.pi * p)
-            elif 0.19 <= t <= 0.34:
-                p = (t - 0.19) / 0.15
-                f = 540.0 + p * 240.0
-                env = math.sin(math.pi * p) * 1.05
-            else:
-                f = 0.0
-                env = 0.0
-
-            phase = 2.0 * math.pi * f * t
-            val = 0.50 * math.sin(phase) + 0.35 * math.sin(2.0 * phase) + 0.15 * math.sin(3.0 * phase) if f > 0 else 0
-            samples.append(val * env * 0.95)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_double"] = wav
-        return wav
+        def build(variant: int) -> bytes:
+            first = _honk_samples(
+                duration=0.145, f_start=330, f_peak=610, f_end=400, peak_pos=0.22,
+                nasal=0.95, reed=0.45, reed_freq=74, drive=1.9, noise=0.025,
+                variant=variant, seed=211,
+            )
+            second = _honk_samples(
+                duration=0.155, f_start=360, f_peak=660, f_end=430, peak_pos=0.22,
+                nasal=1.05, reed=0.50, reed_freq=80, drive=2.0, noise=0.028,
+                variant=variant, seed=307,
+            )
+            gap = [0.0] * int(0.035 * SAMPLE_RATE)
+            return cls._create_wav(first + gap + second)
+        variants = cls._honk_variants("whaack_double", build)
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_staccato(cls) -> bytes:
         """Ultra-fast, punchy WHACK!"""
-        if "whaack_staccato" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_staccato"]
-
-        sample_rate = 22050
-        duration = 0.12
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 620.0 - prog * 100.0
-            phase = 2.0 * math.pi * freq * t
-            val = 0.70 * math.sin(phase) + 0.30 * math.sin(2.0 * phase)
-            env = math.exp(-12.0 * prog)
-            samples.append(val * env * 0.95)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_staccato"] = wav
-        return wav
+        variants = cls._honk_variants("whaack_staccato", lambda v: cls._make_single_honk("whaack_staccato", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_warble(cls) -> bytes:
         """Trembling, vibrating WHA-A-A-CK!"""
-        if "whaack_warble" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_warble"]
-
-        sample_rate = 22050
-        duration = 0.28
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            vibrato = math.sin(2.0 * math.pi * 28.0 * t) * 60.0
-            freq = 550.0 + vibrato
-            phase = 2.0 * math.pi * freq * t
-            val = 0.50 * math.sin(phase) + 0.35 * math.sin(2.0 * phase) + 0.15 * math.sin(3.0 * phase)
-            env = (prog / 0.08) if prog < 0.08 else math.exp(-4.0 * (prog - 0.08))
-            samples.append(val * env * 0.95)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_warble"] = wav
-        return wav
+        variants = cls._honk_variants("whaack_warble", lambda v: cls._make_single_honk("whaack_warble", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_scandalized(cls) -> bytes:
         """Ascending indignant WHAACK?! Like someone insulted its ancestors."""
-        if "whaack_scandalized" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_scandalized"]
-
-        sample_rate = 22050
-        duration = 0.26
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 380.0 + (prog ** 1.5) * 480.0
-            phase = 2.0 * math.pi * freq * t
-            val = 0.52 * math.sin(phase) + 0.33 * math.sin(2.0 * phase) + 0.15 * math.sin(3.0 * phase)
-            env = math.sin(math.pi * (prog ** 0.8))
-            samples.append(val * env * 0.95)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_scandalized"] = wav
-        return wav
+        variants = cls._honk_variants("whaack_scandalized", lambda v: cls._make_single_honk("whaack_scandalized", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_furious(cls) -> bytes:
-        """Raspy, aggressive, slightly distorted WHAACK!"""
-        if "whaack_furious" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_furious"]
-
-        sample_rate = 22050
-        duration = 0.25
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 660.0 - prog * 180.0
-            phase = 2.0 * math.pi * freq * t
-            # Overdriven square-ish clipping for furry distortion
-            raw = math.sin(phase) * 1.5 + math.sin(2.5 * phase) * 0.6
-            val = max(-1.0, min(1.0, raw))
-            env = (prog / 0.05) if prog < 0.05 else math.exp(-4.5 * (prog - 0.05))
-            samples.append(val * env * 0.92)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_furious"] = wav
-        return wav
+        """Raspy, aggressive, overdriven WHAACK!"""
+        variants = cls._honk_variants("whaack_furious", lambda v: cls._make_single_honk("whaack_furious", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_trumpet(cls) -> bytes:
         """Majestic brass trumpet honk bugle!"""
-        if "whaack_trumpet" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_trumpet"]
-
-        sample_rate = 22050
-        duration = 0.32
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 520.0 + math.sin(prog * math.pi) * 80.0
-            phase = 2.0 * math.pi * freq * t
-            val = (
-                0.40 * math.sin(phase) +
-                0.30 * math.sin(2.0 * phase) +
-                0.20 * math.sin(3.0 * phase) +
-                0.10 * math.sin(5.0 * phase)
-            )
-            env = (prog / 0.12) if prog < 0.12 else math.exp(-3.0 * (prog - 0.12))
-            samples.append(val * env * 0.95)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_trumpet"] = wav
-        return wav
+        variants = cls._honk_variants("whaack_trumpet", lambda v: cls._make_single_honk("whaack_trumpet", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_squeak(cls) -> bytes:
         """Tiny hilarious clown squeak honk."""
-        if "whaack_squeak" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_squeak"]
-
-        sample_rate = 22050
-        duration = 0.10
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 950.0 + prog * 300.0
-            phase = 2.0 * math.pi * freq * t
-            val = math.sin(phase) * 0.9
-            env = math.sin(math.pi * prog)
-            samples.append(val * env * 0.9)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_squeak"] = wav
-        return wav
+        variants = cls._honk_variants("whaack_squeak", lambda v: cls._make_single_honk("whaack_squeak", v))
+        return random.choice(variants)
 
     @classmethod
     def get_whaack_bass_boom(cls) -> bytes:
         """Sub-bass heavy mega honk."""
-        if "whaack_bass" in cls._cached_wavs:
-            return cls._cached_wavs["whaack_bass"]
+        variants = cls._honk_variants("whaack_bass", lambda v: cls._make_single_honk("whaack_bass", v))
+        return random.choice(variants)
 
-        sample_rate = 22050
-        duration = 0.35
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 190.0 + math.exp(-prog * 5.0) * 220.0
-            phase = 2.0 * math.pi * freq * t
-            val = 0.70 * math.sin(phase) + 0.30 * math.sin(2.0 * phase)
-            env = math.exp(-3.2 * prog)
-            samples.append(val * env * 0.98)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["whaack_bass"] = wav
-        return wav
-
+    # ------------------------------------------------------------------
+    # Other existing sounds (character preserved, now cached/finalized)
+    # ------------------------------------------------------------------
     @classmethod
     def get_peep_gosling(cls) -> bytes:
         """Tiny cute baby gosling peep!"""
-        sample_rate = 22050
-        duration = 0.08
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 1400.0 + math.sin(prog * math.pi) * 300.0
-            val = math.sin(2.0 * math.pi * freq * t) * math.sin(math.pi * prog)
-            samples.append(val * 0.85)
-        return cls._create_wav(samples, sample_rate)
+        def build() -> bytes:
+            duration = 0.08
+            num_samples = int(SAMPLE_RATE * duration)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 1400.0 + math.sin(prog * math.pi) * 300.0
+                val = math.sin(2.0 * math.pi * freq * t) * math.sin(math.pi * prog)
+                samples.append(val * 0.85)
+            return cls._create_wav(samples, target_rms=0.13)
+        return cls._get_cached("peep_gosling", build)
 
     @classmethod
     def get_bell_ding(cls) -> bytes:
         """Chime / bell ding when stealing items or ringing bell."""
-        if "bell_ding" in cls._cached_wavs:
-            return cls._cached_wavs["bell_ding"]
-
-        sample_rate = 22050
-        duration = 0.45
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            # Bell harmonics (fundamental 1600Hz + non-harmonic bells)
-            val = (
-                0.50 * math.sin(2.0 * math.pi * 1580.0 * t) +
-                0.30 * math.sin(2.0 * math.pi * 3160.0 * t) +
-                0.20 * math.sin(2.0 * math.pi * 4740.0 * t)
-            )
-            env = math.exp(-7.0 * prog)
-            samples.append(val * env * 0.9)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["bell_ding"] = wav
-        return wav
+        def build() -> bytes:
+            duration = 0.45
+            num_samples = int(SAMPLE_RATE * duration)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                val = (
+                    0.50 * math.sin(2.0 * math.pi * 1580.0 * t)
+                    + 0.30 * math.sin(2.0 * math.pi * 3160.0 * t)
+                    + 0.20 * math.sin(2.0 * math.pi * 4740.0 * t)
+                )
+                samples.append(val * math.exp(-7.0 * prog) * 0.9)
+            return cls._create_wav(samples)
+        return cls._get_cached("bell_ding", build)
 
     @classmethod
     def get_explosion_boom(cls) -> bytes:
         """Honk bomb explosion boom!"""
-        if "explosion" in cls._cached_wavs:
-            return cls._cached_wavs["explosion"]
-
-        sample_rate = 22050
-        duration = 0.55
-        num_samples = int(sample_rate * duration)
-        samples = []
-
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            # Low rumble pitch drop + noise
-            freq = 120.0 * math.exp(-prog * 4.0)
-            noise = (random.random() * 2.0 - 1.0) * math.exp(-prog * 6.0) * 0.5
-            val = math.sin(2.0 * math.pi * freq * t) * 0.6 + noise
-            env = math.exp(-3.5 * prog)
-            samples.append(val * env * 0.98)
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["explosion"] = wav
-        return wav
+        def build() -> bytes:
+            duration = 0.55
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(4242)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 120.0 * math.exp(-prog * 4.0)
+                noise = (rng.random() * 2.0 - 1.0) * math.exp(-prog * 6.0) * 0.5
+                val = math.sin(2.0 * math.pi * freq * t) * 0.6 + noise
+                samples.append(val * math.exp(-3.5 * prog) * 0.98)
+            return cls._create_wav(samples)
+        return cls._get_cached("explosion", build)
 
     @classmethod
     def get_chomp_wav(cls) -> bytes:
         """Crunch / munch sound."""
-        if "chomp" in cls._cached_wavs:
-            return cls._cached_wavs["chomp"]
-        sample_rate = 22050
-        duration = 0.14
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 340.0 + math.sin(prog * math.pi * 3.5) * 160.0
-            val = 0.65 * math.sin(2.0 * math.pi * freq * t) + 0.25 * math.sin(4.0 * math.pi * freq * t)
-            env = math.exp(-10.0 * prog)
-            samples.append(val * env * 0.9)
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["chomp"] = wav
-        return wav
+        def build() -> bytes:
+            duration = 0.14
+            num_samples = int(SAMPLE_RATE * duration)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 340.0 + math.sin(prog * math.pi * 3.5) * 160.0
+                val = 0.65 * math.sin(2.0 * math.pi * freq * t) + 0.25 * math.sin(4.0 * math.pi * freq * t)
+                samples.append(val * math.exp(-10.0 * prog) * 0.9)
+            return cls._create_wav(samples)
+        return cls._get_cached("chomp", build)
 
     @classmethod
     def get_lighter_wav(cls) -> bytes:
         """Zippo lighter click and hiss."""
-        if "lighter" in cls._cached_wavs:
-            return cls._cached_wavs["lighter"]
-        sample_rate = 22050
-        duration = 0.18
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            if prog < 0.2:
-                val = math.sin(2.0 * math.pi * 2800.0 * t) * math.exp(-prog * 40.0)
-            else:
-                hiss = (random.random() * 2.0 - 1.0) * 0.35
-                val = hiss * math.sin(math.pi * ((prog - 0.2) / 0.8))
-            samples.append(val * 0.85)
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["lighter"] = wav
-        return wav
-
-    # -------------------------------------------------------------------------
-    # AUDIO PLAYER ENGINE
-    # -------------------------------------------------------------------------
-    @classmethod
-    def play_wav_bytes_async(cls, wav_data: bytes) -> None:
-        """Plays sound in background thread without cutting off buffer."""
-        if not HAS_WINSOUND or not wav_data:
-            return
-
-        def _worker():
-            try:
-                winsound.PlaySound(wav_data, winsound.SND_MEMORY)
-            except Exception:
-                try:
-                    winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-                except Exception:
-                    pass
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    @classmethod
-    def play_random_whaack(cls) -> str:
-        """Picks and plays randomly from the 10+ distinct WHAACK! variations!"""
-        generators = [
-            ("LOUD WHAACK!", cls.get_whaack_loud),
-            ("DEEP WHAACK!", cls.get_whaack_deep),
-            ("SQUEAKY WHAACK!", cls.get_whaack_high),
-            ("DOUBLE WHAACK!", cls.get_whaack_angry_double),
-            ("PUNCHY WHACK!", cls.get_whaack_staccato),
-            ("WARBLING WHA-A-CK!", cls.get_whaack_warble),
-            ("SCANDALIZED WHAACK?!", cls.get_whaack_scandalized),
-            ("FURIOUS WHAACK!", cls.get_whaack_furious),
-            ("TRUMPET HONK!", cls.get_whaack_trumpet),
-            ("CLOWN SQUEAK!", cls.get_whaack_squeak),
-            ("BASS BOOM WHAACK!", cls.get_whaack_bass_boom),
-        ]
-        name, gen = random.choice(generators)
-        cls.play_wav_bytes_async(gen())
-        return name
-
-    @classmethod
-    def play_quack(cls) -> None:
-        cls.play_random_whaack()
-
-    @classmethod
-    def play_chomp(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_chomp_wav())
-
-    @classmethod
-    def play_lighter(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_lighter_wav())
-
-    @classmethod
-    def play_bell(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_bell_ding())
-
-    @classmethod
-    def play_explosion(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_explosion_boom())
-
-    @classmethod
-    def play_peep(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_peep_gosling())
+        def build() -> bytes:
+            duration = 0.18
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(777)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                if prog < 0.2:
+                    val = math.sin(2.0 * math.pi * 2800.0 * t) * math.exp(-prog * 40.0)
+                else:
+                    hiss = (rng.random() * 2.0 - 1.0) * 0.35
+                    val = hiss * math.sin(math.pi * ((prog - 0.2) / 0.8))
+                samples.append(val * 0.85)
+            return cls._create_wav(samples)
+        return cls._get_cached("lighter", build)
 
     @classmethod
     def get_snap_wav(cls) -> bytes:
         """Crisp dry snap sound (for breaking spaghetti!)."""
-        if "snap" in cls._cached_wavs:
-            return cls._cached_wavs["snap"]
-        sample_rate = 22050
-        duration = 0.08
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            noise = (random.random() * 2.0 - 1.0) * math.exp(-prog * 45.0)
-            tone = math.sin(2.0 * math.pi * 3200.0 * t) * math.exp(-prog * 35.0)
-            samples.append((noise * 0.6 + tone * 0.4) * 0.95)
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["snap"] = wav
-        return wav
+        def build() -> bytes:
+            duration = 0.08
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(901)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                noise = (rng.random() * 2.0 - 1.0) * math.exp(-prog * 45.0)
+                tone = math.sin(2.0 * math.pi * 3200.0 * t) * math.exp(-prog * 35.0)
+                samples.append((noise * 0.6 + tone * 0.4) * 0.95)
+            return cls._create_wav(samples)
+        return cls._get_cached("snap", build)
 
     @classmethod
     def get_pop_wav(cls) -> bytes:
         """Bubblegum pop sound!"""
-        if "pop" in cls._cached_wavs:
-            return cls._cached_wavs["pop"]
-        sample_rate = 22050
-        duration = 0.10
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 400.0 + (1.0 - prog) * 600.0
-            val = math.sin(2.0 * math.pi * freq * t) * math.exp(-prog * 18.0)
-            samples.append(val * 0.92)
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["pop"] = wav
-        return wav
+        def build() -> bytes:
+            duration = 0.10
+            num_samples = int(SAMPLE_RATE * duration)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 400.0 + (1.0 - prog) * 600.0
+                val = math.sin(2.0 * math.pi * freq * t) * math.exp(-prog * 18.0)
+                samples.append(val * 0.92)
+            return cls._create_wav(samples)
+        return cls._get_cached("pop", build)
 
-    @classmethod
-    def play_snap(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_snap_wav())
-
-    @classmethod
-    def play_pop(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_pop_wav())
-
-    @classmethod
-    def play_scold(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_whaack_angry_double())
-
-    # -------------------------------------------------------------------------
-    # NEW PROCEDURAL AUDIO FOR SPECIAL SKINS & CHAOS MODES
-    # -------------------------------------------------------------------------
     @classmethod
     def get_dj_beat_wav(cls) -> bytes:
         """Electronic 4-on-the-floor DJ dance beat: 808 kick, snare clap, hi-hats."""
-        if "dj_beat" in cls._cached_wavs:
-            return cls._cached_wavs["dj_beat"]
-        sample_rate = 22050
-        duration = 1.60  # 4 beats @ 150 BPM
-        num_samples = int(sample_rate * duration)
-        samples = [0.0] * num_samples
-
-        # 4 beats (0.0s, 0.4s, 0.8s, 1.2s)
-        for beat_idx, beat_t in enumerate([0.0, 0.4, 0.8, 1.2]):
-            # 808 Kick on beat 1 and 3 (0.0s and 0.8s), plus syncopated kick at 1.0s
-            if beat_idx in (0, 2):
-                start_i = int(beat_t * sample_rate)
-                kick_len = int(sample_rate * 0.28)
-                for i in range(min(kick_len, num_samples - start_i)):
-                    t = i / sample_rate
-                    freq = 160.0 * math.exp(-t * 22.0) + 48.0
-                    val = math.sin(2.0 * math.pi * freq * t) * math.exp(-t * 12.0)
-                    samples[start_i + i] += val * 0.75
-
-            # Snare Clap on beat 2 and 4 (0.4s and 1.2s)
-            if beat_idx in (1, 3):
-                start_i = int(beat_t * sample_rate)
-                snare_len = int(sample_rate * 0.22)
-                for i in range(min(snare_len, num_samples - start_i)):
-                    t = i / sample_rate
-                    noise = (random.random() * 2.0 - 1.0) * math.exp(-t * 18.0)
-                    body = math.sin(2.0 * math.pi * 210.0 * t) * math.exp(-t * 22.0)
-                    samples[start_i + i] += (noise * 0.65 + body * 0.35) * 0.70
-
-        # Hi-hat ticks on every 8th note (every 0.2s)
-        for hat_idx in range(8):
-            start_i = int(hat_idx * 0.20 * sample_rate)
-            hat_len = int(sample_rate * 0.05)
-            for i in range(min(hat_len, num_samples - start_i)):
-                t = i / sample_rate
-                noise = (random.random() * 2.0 - 1.0) * math.exp(-t * 85.0)
-                samples[start_i + i] += noise * 0.28
-
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["dj_beat"] = wav
-        return wav
+        def build() -> bytes:
+            duration = 1.60
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(1337)
+            samples = [0.0] * num_samples
+            for beat_idx, beat_t in enumerate([0.0, 0.4, 0.8, 1.2]):
+                if beat_idx in (0, 2):
+                    start_i = int(beat_t * SAMPLE_RATE)
+                    kick_len = int(SAMPLE_RATE * 0.28)
+                    for i in range(min(kick_len, num_samples - start_i)):
+                        t = i / SAMPLE_RATE
+                        freq = 160.0 * math.exp(-t * 22.0) + 48.0
+                        samples[start_i + i] += math.sin(2.0 * math.pi * freq * t) * math.exp(-t * 12.0) * 0.75
+                if beat_idx in (1, 3):
+                    start_i = int(beat_t * SAMPLE_RATE)
+                    snare_len = int(SAMPLE_RATE * 0.22)
+                    for i in range(min(snare_len, num_samples - start_i)):
+                        t = i / SAMPLE_RATE
+                        noise = (rng.random() * 2.0 - 1.0) * math.exp(-t * 18.0)
+                        body = math.sin(2.0 * math.pi * 210.0 * t) * math.exp(-t * 22.0)
+                        samples[start_i + i] += (noise * 0.65 + body * 0.35) * 0.70
+            for hat_idx in range(8):
+                start_i = int(hat_idx * 0.20 * SAMPLE_RATE)
+                hat_len = int(SAMPLE_RATE * 0.05)
+                for i in range(min(hat_len, num_samples - start_i)):
+                    t = i / SAMPLE_RATE
+                    noise = (rng.random() * 2.0 - 1.0) * math.exp(-t * 85.0)
+                    samples[start_i + i] += noise * 0.28
+            return cls._create_wav(samples, target_rms=0.19)
+        return cls._get_cached("dj_beat", build)
 
     @classmethod
     def get_keyboard_clack_wav(cls) -> bytes:
         """Crisp mechanical keyboard keypress clack."""
-        sample_rate = 22050
-        duration = 0.05
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            noise = (random.random() * 2.0 - 1.0) * math.exp(-t * 90.0)
-            tone = math.sin(2.0 * math.pi * (1400.0 + random.uniform(-100, 100)) * t) * math.exp(-t * 70.0)
-            samples.append((noise * 0.6 + tone * 0.4) * 0.85)
-        return cls._create_wav(samples, sample_rate)
+        def build() -> bytes:
+            duration = 0.05
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(31415)
+            pitch = 1400.0 + rng.uniform(-100, 100)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                noise = (rng.random() * 2.0 - 1.0) * math.exp(-t * 90.0)
+                tone = math.sin(2.0 * math.pi * pitch * t) * math.exp(-t * 70.0)
+                samples.append((noise * 0.6 + tone * 0.4) * 0.85)
+            return cls._create_wav(samples, target_rms=0.11)
+        return cls._get_cached("keyboard_clack", build)
 
     @classmethod
     def get_sip_wav(cls) -> bytes:
         """Liquid slurp/gulp sound for drinking coffee & boba."""
-        sample_rate = 22050
-        duration = 0.20
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 550.0 - prog * 200.0 + math.sin(t * 80.0) * 80.0
-            bubble = math.sin(2.0 * math.pi * freq * t)
-            env = math.sin(prog * math.pi) * 0.85
-            samples.append(bubble * env)
-        return cls._create_wav(samples, sample_rate)
+        def build() -> bytes:
+            duration = 0.20
+            num_samples = int(SAMPLE_RATE * duration)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 550.0 - prog * 200.0 + math.sin(t * 80.0) * 80.0
+                bubble = math.sin(2.0 * math.pi * freq * t)
+                env = math.sin(prog * math.pi) * 0.85
+                samples.append(bubble * env)
+            return cls._create_wav(samples, target_rms=0.13)
+        return cls._get_cached("sip", build)
 
     @classmethod
     def get_laser_blast_wav(cls) -> bytes:
-        """Sci-fi Super Saiyan beam blast charge."""
-        if "laser_blast" in cls._cached_wavs:
-            return cls._cached_wavs["laser_blast"]
-        sample_rate = 22050
-        duration = 0.45
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 2400.0 * math.exp(-prog * 6.5) + 90.0
-            tone = math.sin(2.0 * math.pi * freq * t)
-            # Add distortion harmonics
-            tone += 0.4 * math.sin(4.0 * math.pi * freq * t)
-            buzz = (random.random() * 2.0 - 1.0) * 0.25 * (1.0 - prog)
-            env = math.exp(-prog * 3.8)
-            samples.append((tone + buzz) * env * 0.95)
-        wav = cls._create_wav(samples, sample_rate)
-        cls._cached_wavs["laser_blast"] = wav
-        return wav
+        """Sci-fi turbo-goose beam blast charge."""
+        def build() -> bytes:
+            duration = 0.45
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(555)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 2400.0 * math.exp(-prog * 6.5) + 90.0
+                tone = math.sin(2.0 * math.pi * freq * t) + 0.4 * math.sin(4.0 * math.pi * freq * t)
+                buzz = (rng.random() * 2.0 - 1.0) * 0.25 * (1.0 - prog)
+                samples.append((tone + buzz) * math.exp(-prog * 3.8) * 0.95)
+            return cls._create_wav(samples)
+        return cls._get_cached("laser_blast", build)
 
     @classmethod
     def get_megaphone_wav(cls) -> bytes:
         """Loud overdriven megaphone honk with reverb echo."""
-        sample_rate = 22050
-        duration = 0.38
-        num_samples = int(sample_rate * duration)
-        samples = []
-        for i in range(num_samples):
-            t = i / sample_rate
-            prog = t / duration
-            freq = 680.0 + math.sin(t * 35.0) * 120.0
-            tone = math.sin(2.0 * math.pi * freq * t)
-            # Hard clipping distortion (megaphone cone saturation)
-            val = max(-0.85, min(0.85, tone * 2.4))
-            env = math.exp(-prog * 4.5)
-            samples.append(val * env * 0.95)
-        return cls._create_wav(samples, sample_rate)
+        def build() -> bytes:
+            duration = 0.38
+            num_samples = int(SAMPLE_RATE * duration)
+            samples = []
+            for i in range(num_samples):
+                t = i / SAMPLE_RATE
+                prog = t / duration
+                freq = 680.0 + math.sin(t * 35.0) * 120.0
+                tone = math.sin(2.0 * math.pi * freq * t)
+                val = max(-0.85, min(0.85, tone * 2.4))
+                samples.append(val * math.exp(-prog * 4.5) * 0.95)
+            return cls._create_wav(samples)
+        return cls._get_cached("megaphone", build)
+
+    @classmethod
+    def get_capture_wav(cls) -> bytes:
+        """Soft two-tick camera shutter blip used as the screen-peek indicator."""
+        def build() -> bytes:
+            duration = 0.12
+            num_samples = int(SAMPLE_RATE * duration)
+            rng = random.Random(2718)
+            samples = [0.0] * num_samples
+            for start_t, freq, amp in ((0.0, 1480.0, 0.5), (0.055, 1180.0, 0.38)):
+                start_i = int(start_t * SAMPLE_RATE)
+                length = int(0.04 * SAMPLE_RATE)
+                for i in range(min(length, num_samples - start_i)):
+                    t = i / SAMPLE_RATE
+                    prog = t / 0.04
+                    click = (rng.random() * 2.0 - 1.0) * math.exp(-prog * 30.0) * 0.25
+                    tone = math.sin(2.0 * math.pi * freq * t) * math.exp(-prog * 18.0)
+                    samples[start_i + i] += (tone + click) * amp * math.sin(math.pi * prog)
+            return cls._create_wav(samples, target_rms=0.1)
+        return cls._get_cached("capture", build)
+
+    # ------------------------------------------------------------------
+    # Play helpers
+    # ------------------------------------------------------------------
+    @classmethod
+    def play_random_whaack(cls) -> str:
+        """Picks and plays randomly from the 11 distinct WHAACK! variations."""
+        key, name = random.choice(WHAACK_NAMES)
+        getter = getattr(cls, f"get_{key}")
+        cls.play_wav_bytes_async(getter(), key=key, min_interval=0.16)
+        return name
+
+    @classmethod
+    def play_honk(cls) -> None:
+        cls.play_random_whaack()
+
+    @classmethod
+    def play_quack(cls) -> None:
+        """Backwards-compatible alias for older callers."""
+        cls.play_honk()
+
+    @classmethod
+    def play_scold(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_whaack_angry_double(), key="scold", min_interval=0.3)
+
+    @classmethod
+    def play_chomp(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_chomp_wav(), key="chomp")
+
+    @classmethod
+    def play_lighter(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_lighter_wav(), key="lighter")
+
+    @classmethod
+    def play_bell(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_bell_ding(), key="bell")
+
+    @classmethod
+    def play_explosion(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_explosion_boom(), key="explosion")
+
+    @classmethod
+    def play_peep(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_peep_gosling(), key="peep", min_interval=0.18)
+
+    @classmethod
+    def play_snap(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_snap_wav(), key="snap")
+
+    @classmethod
+    def play_pop(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_pop_wav(), key="pop")
 
     @classmethod
     def play_dj_beat(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_dj_beat_wav())
+        cls.play_wav_bytes_async(cls.get_dj_beat_wav(), key="dj_beat", min_interval=0.5)
 
     @classmethod
     def play_keyboard_clack(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_keyboard_clack_wav())
+        cls.play_wav_bytes_async(cls.get_keyboard_clack_wav(), key="keyboard", min_interval=0.35)
 
     @classmethod
     def play_sip(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_sip_wav())
+        cls.play_wav_bytes_async(cls.get_sip_wav(), key="sip")
 
     @classmethod
     def play_laser_blast(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_laser_blast_wav())
+        cls.play_wav_bytes_async(cls.get_laser_blast_wav(), key="laser")
 
     @classmethod
     def play_megaphone(cls) -> None:
-        cls.play_wav_bytes_async(cls.get_megaphone_wav())
+        cls.play_wav_bytes_async(cls.get_megaphone_wav(), key="megaphone")
+
+    @classmethod
+    def play_capture(cls) -> None:
+        cls.play_wav_bytes_async(cls.get_capture_wav(), key="capture", min_interval=0.4)

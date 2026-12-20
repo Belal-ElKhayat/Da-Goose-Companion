@@ -3,9 +3,7 @@ Animated speech bubble with typewriter effect, auto-dismiss, and proper
 duration calculation so AI responses get enough time to be read.
 """
 
-import math
-from typing import Optional
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QWidget
 
@@ -28,8 +26,8 @@ def _calc_read_duration(text: str, ai_response: bool = False) -> float:
 
 
 class SpeechBubble(QWidget):
-    text_typing_finished = pyqtSignal()
-    bubble_dismissed = pyqtSignal()
+    text_typing_finished = pyqtSignal()  # type: ignore[call-arg]
+    bubble_dismissed = pyqtSignal()  # type: ignore[call-arg]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -58,7 +56,12 @@ class SpeechBubble(QWidget):
         self._font = QFont("Segoe UI", 10, QFont.Weight.Medium)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    def say(self, text: str, duration_sec: Optional[float] = None,
+    @property
+    def is_bubble_visible(self) -> bool:
+        """Public read-only visibility state (used by the main window)."""
+        return self._is_visible
+
+    def say(self, text: str, duration_sec: float | None = None,
             speed_ms: int = 26, ai_response: bool = False):
         """
         Display text with typewriter effect.

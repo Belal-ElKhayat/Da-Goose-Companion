@@ -1,13 +1,13 @@
 """Vector Goose Painter for Da Goose Companion.
-Renders beautiful, crisp geese and ducks sitting on an upright swivel office chair,
-or getting off the chair to run across the taskbar in Untitled Goose chaos mode!
+Renders beautiful, crisp geese and rubber ducks sitting on an upright swivel office chair,
+or getting off the chair to run across the taskbar in Goose Heist chaos mode!
 Features:
-- 11+ distinct skins (Classic, Smoking, Coder, Duck, Cooker/Chef, Detective, Ninja, King, Cyberpunk, Wizard, Coffee)
-- 22+ procedural idle animations (Spaghetti snap, phone scroll, boba, juggle, ramen, guitar, bubblegum, polaroid, etc.)
+- 11 distinct skins (Classic, Smoking, Coder, Duck, Cooker/Chef, Detective, Ninja, King, Cyberpunk, Wizard, Coffee)
+- 22 procedural idle animations (Spaghetti snap, phone scroll, boba, juggle, ramen, guitar, bubblegum, polaroid, etc.)
 - Off-chair sprinting & rampage mode (empty swivel chair left behind)
-- Untitled Goose Theft items (shiny bell, golden key, red mug, scissors, cursor pointer)
+- Goose Heist items (shiny bell, golden key, red mug, scissors, cursor pointer)
 - Baby gosling parade
-- Super Saiyan rage aura & laser eyes
+- Maximum Overdrive rage aura & laser eyes
 - Honk bomb landmine
 - Goose DJ headphones & turntable deck
 """
@@ -15,7 +15,8 @@ Features:
 import math
 import random
 import time
-from typing import Dict, List, Optional, Tuple
+from collections.abc import Callable
+
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import (
     QBrush,
@@ -30,7 +31,7 @@ from PyQt6.QtGui import (
 
 from .sound_effects import SoundFX
 
-SKINS: Dict[str, Dict] = {
+SKINS: dict[str, dict] = {
     "classic": {
         "name": "🪿 Classic White Goose",
         "shape": "goose",
@@ -201,7 +202,7 @@ SKINS: Dict[str, Dict] = {
         "shadow": "#2A2A2A33",
     },
     "cyberpunk": {
-        "name": "⚡ Cyberpunk 2077",
+        "name": "⚡ Neon Cyberpunk",
         "shape": "goose",
         "body": "#FF007F",
         "belly": "#00F0FF",
@@ -294,8 +295,11 @@ ALL_IDLE_ACTIONS = [
 
 class ZzzParticle:
     def __init__(self, x: float, y: float, size: int = 11):
-        self.x = x; self.y = y; self.orig_y = y
-        self.size = size; self.alpha = 230
+        self.x = x
+        self.y = y
+        self.orig_y = y
+        self.size = size
+        self.alpha = 230
         self.drift = random.uniform(0, math.pi * 2)
 
     def update(self, dt: float) -> bool:
@@ -308,7 +312,9 @@ class ZzzParticle:
 
 class SmokeParticle:
     def __init__(self, x: float, y: float):
-        self.x = x; self.y = y; self.orig_y = y
+        self.x = x
+        self.y = y
+        self.orig_y = y
         self.radius = random.uniform(2.5, 4.5)
         self.alpha = random.randint(160, 210)
         self.drift_phase = random.uniform(0, math.pi * 2)
@@ -326,7 +332,10 @@ class SmokeParticle:
 
 class CrumbParticle:
     def __init__(self, x: float, y: float, ty: float):
-        self.x = x; self.y = y; self.target_y = ty; self.speed = 4.5
+        self.x = x
+        self.y = y
+        self.target_y = ty
+        self.speed = 4.5
 
     def update(self) -> bool:
         if self.y < self.target_y:
@@ -387,7 +396,7 @@ class BabyGosling:
 
 
 class GoosePainter:
-    """Master Vector Renderer for Goose, Chair, 22+ Idle Animations, and Chaos Modes."""
+    """Master Vector Renderer for Goose, Chair, 22 Idle Animations, and Chaos Modes."""
 
     def __init__(self, skin_key: str = "classic"):
         self.skin_key = skin_key if skin_key in SKINS else "classic"
@@ -406,12 +415,12 @@ class GoosePainter:
         self.sprint_dir = 1.0  # 1 facing right, -1 facing left
 
         # Chaos Mode States
-        self.stolen_item: Optional[str] = None  # bell, key, mug, scissors, pointer
+        self.stolen_item: str | None = None  # bell, key, mug, scissors, pointer
         self.is_super_rage = False
         self.rage_click_combo = 0
         self.rage_timer = 0.0
         self.goslings_active = False
-        self.goslings: List[BabyGosling] = [BabyGosling(ox) for ox in [-45, -70, -95, -120]]
+        self.goslings: list[BabyGosling] = [BabyGosling(ox) for ox in [-45, -70, -95, -120]]
         self.honk_bomb_active = False
         self.honk_bomb_timer = 0.0
         self.is_dj_mode = False
@@ -428,12 +437,12 @@ class GoosePainter:
         self.mouth_open_ratio = 0.0
         self.tilt_angle = 0.0
 
-        # 22+ Idle Action State Machine
-        self.current_idle_action: Optional[str] = None
+        # 22 Idle Action State Machine
+        self.current_idle_action: str | None = None
         self.idle_action_timer = 0.0
         self.idle_action_duration = 0.0
         self.next_idle_action_time = time.time() + random.uniform(10.0, 16.0)
-        self.on_idle_action_started = None  # Callback to trigger witty dialogue!
+        self.on_idle_action_started: Callable[[str], None] | None = None  # witty dialogue callback
         self.spaghetti_broken = False
         self.bubblegum_radius = 0.0
         self.bubblegum_popped = False
@@ -443,21 +452,21 @@ class GoosePainter:
         self.is_smoking = False
         self.lighter_progress = 0.0
         self.lighter_sound_played = False
-        self.smoke_particles: List[SmokeParticle] = []
+        self.smoke_particles: list[SmokeParticle] = []
         self.last_smoke_spawn = 0.0
 
         # Sleeping & Crumbs
-        self.zzz_particles: List[ZzzParticle] = []
+        self.zzz_particles: list[ZzzParticle] = []
         self.last_zzz = 0.0
-        self.active_crumbs: List[CrumbParticle] = []
+        self.active_crumbs: list[CrumbParticle] = []
         self.eating_timer = 0.0
 
     @property
-    def skin(self) -> Dict:
+    def skin(self) -> dict:
         return SKINS.get(self.skin_key, SKINS["classic"])
 
     @property
-    def theme(self) -> Dict:
+    def theme(self) -> dict:
         return self.skin
 
     def set_theme(self, key: str):
@@ -479,7 +488,7 @@ class GoosePainter:
         self.chair_spin_velocity = force
         self.is_spinning = True
 
-    def trigger_steal_item(self, item_name: Optional[str] = None):
+    def trigger_steal_item(self, item_name: str | None = None):
         items = ["bell", "key", "mug", "scissors", "pointer"]
         self.stolen_item = item_name or random.choice(items)
         self.is_off_chair = True
@@ -559,7 +568,7 @@ class GoosePainter:
             elif sip_cycle < 1.0 and hasattr(self, "_coffee_sipped"):
                 delattr(self, "_coffee_sipped")
 
-        # 6. 22+ Idle Animations Engine (Only for non-coder, non-coffee, non-smoking skins to keep realism!)
+        # 6. 22 Idle Animations Engine (Only for non-coder, non-coffee, non-smoking skins to keep realism!)
         if not self.is_off_chair and self.expression == "idle" and not self.is_super_rage:
             if self.skin_key not in ("coder", "smoking", "coffee"):
                 if self.current_idle_action is None and now >= self.next_idle_action_time:
@@ -569,7 +578,7 @@ class GoosePainter:
                     self.spaghetti_broken = False
                     self.bubblegum_radius = 0.0
                     self.bubblegum_popped = False
-                    if self.on_idle_action_started:
+                    if self.on_idle_action_started and self.current_idle_action:
                         self.on_idle_action_started(self.current_idle_action)
 
             if self.current_idle_action:
@@ -741,7 +750,7 @@ class GoosePainter:
             r = math.radians(deg)
             painter.drawEllipse(QRectF(math.cos(r) * 35 - 3.0, math.sin(r) * 10 - 7.5, 6.0, 5.0))
 
-    def _draw_seat_cushion(self, painter: QPainter, sk: Dict):
+    def _draw_seat_cushion(self, painter: QPainter, sk: dict):
         seat_c = QColor(sk.get("chair_seat", "#22252A"))
         cushion_c = QColor(sk.get("chair_cushion", "#374151"))
         bp = QPen(QColor("#111317"), 1.6)
@@ -762,7 +771,7 @@ class GoosePainter:
             painter.drawLine(QPointF(x0, -22.0), QPointF(x0 + s * 3.0, -38.0))
             painter.drawLine(QPointF(x0 + s * 3.0, -38.0), QPointF(x0 - s * 10.0, -38.0))
 
-    def _draw_backrest(self, painter: QPainter, sk: Dict, sin_theta: float, h_scale: float):
+    def _draw_backrest(self, painter: QPainter, sk: dict, sin_theta: float, h_scale: float):
         sc = QColor(sk.get("chair_seat", "#22252A"))
         cc = QColor(sk.get("chair_cushion", "#374151"))
         bp = QPen(QColor("#111317"), 1.6)
@@ -783,8 +792,8 @@ class GoosePainter:
     # ------------------------------------------------------------------
     # GOOSE BODY (Seated & Running)
     # ------------------------------------------------------------------
-    def _draw_goose_character(self, painter: QPainter, sk: Dict, outline: QPen):
-        # Super Saiyan Aura if Rage mode
+    def _draw_goose_character(self, painter: QPainter, sk: dict, outline: QPen):
+        # Maximum Overdrive Aura if Rage mode
         if self.is_super_rage:
             self._draw_rage_aura(painter)
 
@@ -809,7 +818,7 @@ class GoosePainter:
 
         self._draw_goose_upper_body(painter, sk, outline)
 
-    def _draw_running_goose(self, painter: QPainter, sk: Dict, outline: QPen):
+    def _draw_running_goose(self, painter: QPainter, sk: dict, outline: QPen):
         """Active sprint pose with cycling feet and flapping wings."""
         if self.is_super_rage:
             self._draw_rage_aura(painter)
@@ -841,7 +850,7 @@ class GoosePainter:
         self._draw_goose_upper_body(painter, sk, outline, is_running=True)
         painter.restore()
 
-    def _draw_goose_upper_body(self, painter: QPainter, sk: Dict, outline: QPen, is_running: bool = False):
+    def _draw_goose_upper_body(self, painter: QPainter, sk: dict, outline: QPen, is_running: bool = False):
         # Body
         painter.setPen(outline)
         painter.setBrush(QBrush(QColor(sk["body"])))
@@ -914,15 +923,15 @@ class GoosePainter:
         # Accessories (Skins & Items)
         self._draw_accessories(painter, sk)
 
-        # 22+ Idle Animations Drawer (if active)
+        # 22 Idle Animations Drawer (if active)
         if self.current_idle_action and not is_running:
             self._draw_idle_action(painter, sk)
 
-        # Stolen Item held in beak (Untitled Goose Theft!)
+        # Stolen Item held in beak (Goose Heist!)
         if self.stolen_item:
             self._draw_stolen_item(painter, self.stolen_item)
 
-    def _draw_goose_beak(self, painter: QPainter, sk: Dict, outline: QPen):
+    def _draw_goose_beak(self, painter: QPainter, sk: dict, outline: QPen):
         bk = QColor(sk["beak"])
         bki = QColor(sk["beak_inside"])
         bx, by = 32.0, -95.0
@@ -978,7 +987,7 @@ class GoosePainter:
             painter.setPen(QPen(QColor(sk["outline"]), 1.4))
             painter.drawLine(QPointF(bx + 6.0, by - 1.0), QPointF(bx + 11.0, by - 1.0))
 
-    def _draw_rubber_duck(self, painter: QPainter, sk: Dict, outline: QPen):
+    def _draw_rubber_duck(self, painter: QPainter, sk: dict, outline: QPen):
         painter.setPen(outline)
         painter.setBrush(QBrush(QColor(sk["leg"])))
         for side in [-1, 1]:
@@ -1038,9 +1047,9 @@ class GoosePainter:
 
         self._draw_face(painter, sk, outline, ex=24.0, ey=-63.0)
 
-    def _draw_face(self, painter: QPainter, sk: Dict, outline: QPen, ex: float, ey: float):
+    def _draw_face(self, painter: QPainter, sk: dict, outline: QPen, ex: float, ey: float):
         er = 5.0
-        # FULL-SCREEN PIERCING LASER BEAM (Super Saiyan Rage!)
+        # FULL-SCREEN PIERCING LASER BEAM (Maximum Overdrive Rage!)
         if self.is_super_rage:
             beam_pulse = math.sin(self.breathing_time * 35.0) * 4.0
             # 1. Blazing red & gold energy eye orbs
@@ -1112,7 +1121,7 @@ class GoosePainter:
                 painter.drawEllipse(QRectF(ex + 0.5, ey - eh / 2.0 + 1.5, 2.2, 2.2 * (1.0 - self.blink_progress)))
 
     def _draw_rage_aura(self, painter: QPainter):
-        """Flames and energy sparks radiating around goose in Super Saiyan mode."""
+        """Flames and energy sparks radiating around goose in Maximum Overdrive mode."""
         painter.save()
         for i in range(8):
             ang = (i / 8.0) * math.pi * 2.0 + self.breathing_time * 8.0
@@ -1126,9 +1135,9 @@ class GoosePainter:
         painter.restore()
 
     # ------------------------------------------------------------------
-    # 22+ PROCEDURAL IDLE ANIMATIONS
+    # 22 PROCEDURAL IDLE ANIMATIONS
     # ------------------------------------------------------------------
-    def _draw_idle_action(self, painter: QPainter, sk: Dict):
+    def _draw_idle_action(self, painter: QPainter, sk: dict):
         act = self.current_idle_action
         t = self.idle_action_timer
 
@@ -1270,8 +1279,11 @@ class GoosePainter:
     def _anim_boba(self, painter: QPainter, t: float):
         # Boba cup
         cup = QPainterPath()
-        cup.moveTo(34.0, -50.0); cup.lineTo(46.0, -50.0)
-        cup.lineTo(43.0, -26.0); cup.lineTo(37.0, -26.0); cup.closeSubpath()
+        cup.moveTo(34.0, -50.0)
+        cup.lineTo(46.0, -50.0)
+        cup.lineTo(43.0, -26.0)
+        cup.lineTo(37.0, -26.0)
+        cup.closeSubpath()
         painter.setPen(QPen(QColor("#4B5563"), 1.2))
         painter.setBrush(QBrush(QColor(217, 119, 6, 180)))  # Milk tea
         painter.drawPath(cup)
@@ -1308,7 +1320,9 @@ class GoosePainter:
     def _anim_ramen(self, painter: QPainter, t: float):
         # Bowl
         bowl = QPainterPath()
-        bowl.moveTo(30.0, -42.0); bowl.quadTo(44.0, -22.0, 58.0, -42.0); bowl.closeSubpath()
+        bowl.moveTo(30.0, -42.0)
+        bowl.quadTo(44.0, -22.0, 58.0, -42.0)
+        bowl.closeSubpath()
         painter.setPen(QPen(QColor("#B91C1C"), 1.4))
         painter.setBrush(QBrush(QColor("#DC2626")))
         painter.drawPath(bowl)
@@ -1450,7 +1464,10 @@ class GoosePainter:
     def _anim_pizza(self, painter: QPainter, t: float):
         # Pizza slice
         p = QPainterPath()
-        p.moveTo(34.0, -90.0); p.lineTo(52.0, -78.0); p.lineTo(46.0, -64.0); p.closeSubpath()
+        p.moveTo(34.0, -90.0)
+        p.lineTo(52.0, -78.0)
+        p.lineTo(46.0, -64.0)
+        p.closeSubpath()
         painter.setPen(QPen(QColor("#D97706"), 1.2))
         painter.setBrush(QBrush(QColor("#FBBF24")))
         painter.drawPath(p)
@@ -1489,7 +1506,6 @@ class GoosePainter:
     def _anim_sneeze(self, painter: QPainter, t: float):
         if t < 1.5:
             # Inhale shudder
-            shiver = math.sin(t * 30.0) * 2.0
             painter.setPen(QPen(QColor("#38BDF8"), 1.0))
             painter.drawText(QPointF(34.0, -104.0), "Ah...")
         else:
@@ -1499,7 +1515,7 @@ class GoosePainter:
             painter.drawText(QPointF(36.0, -96.0), "ACHOO!!")
 
     # ------------------------------------------------------------------
-    # STOLEN ITEMS (Untitled Goose Mode)
+    # STOLEN ITEMS (Goose Heist Mode)
     # ------------------------------------------------------------------
     def _draw_stolen_item(self, painter: QPainter, item: str):
         ix, iy = 42.0, -94.0
@@ -1509,8 +1525,10 @@ class GoosePainter:
             painter.setPen(QPen(QColor("#B45309"), 1.2))
             painter.setBrush(QBrush(QColor("#FBBF24")))
             bell = QPainterPath()
-            bell.moveTo(ix, iy); bell.quadTo(ix + 6.0, iy + 10.0, ix + 12.0, iy + 10.0)
-            bell.lineTo(ix - 12.0, iy + 10.0); bell.quadTo(ix - 6.0, iy + 10.0, ix, iy)
+            bell.moveTo(ix, iy)
+            bell.quadTo(ix + 6.0, iy + 10.0, ix + 12.0, iy + 10.0)
+            bell.lineTo(ix - 12.0, iy + 10.0)
+            bell.quadTo(ix - 6.0, iy + 10.0, ix, iy)
             painter.drawPath(bell)
             # Clapper
             painter.setBrush(QBrush(QColor("#78350F")))
@@ -1555,7 +1573,7 @@ class GoosePainter:
     # ------------------------------------------------------------------
     # ACCESSORIES: CHEF, DETECTIVE, NINJA, KING, SMOKING, CODER, ETC.
     # ------------------------------------------------------------------
-    def _draw_accessories(self, painter: QPainter, sk: Dict):
+    def _draw_accessories(self, painter: QPainter, sk: dict):
         acc = sk.get("accessory", "none")
 
         # Chef Cooker Toque Hat & Wooden Spoon
@@ -1726,7 +1744,7 @@ class GoosePainter:
                 painter.drawPath(core)
             painter.restore()
 
-    def _draw_laptop(self, painter: QPainter, sk: Dict):
+    def _draw_laptop(self, painter: QPainter, sk: dict):
         """Active Coder Laptop with scrolling green phosphor matrix code and typing wings!"""
         bx, by = 18.0, -8.0
         kw = 38.0
@@ -1772,7 +1790,7 @@ class GoosePainter:
                 lw = 0.55 + 0.40 * math.sin(i * 2.5 + self.breathing_time * 2.0)
                 painter.drawLine(QPointF(inner.left() + 2, ly), QPointF(inner.left() + 2 + (inner.width() - 4) * lw, ly))
 
-    def _draw_glasses(self, painter: QPainter, sk: Dict, cx: float, cy: float):
+    def _draw_glasses(self, painter: QPainter, sk: dict, cx: float, cy: float):
         gp = QPen(QColor(sk.get("glasses_color", "#8BE9FD")), 2.2)
         gp.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
         painter.setPen(gp)
@@ -1784,14 +1802,16 @@ class GoosePainter:
 
     def _draw_visor(self, painter: QPainter):
         vp = QPainterPath()
-        vp.moveTo(10.0, -106.0); vp.lineTo(36.0, -104.0)
-        vp.lineTo(33.0, -96.0); vp.lineTo(8.0, -98.0)
+        vp.moveTo(10.0, -106.0)
+        vp.lineTo(36.0, -104.0)
+        vp.lineTo(33.0, -96.0)
+        vp.lineTo(8.0, -98.0)
         vp.closeSubpath()
         painter.setPen(QPen(QColor("#00F0FF"), 1.8))
         painter.setBrush(QBrush(QColor(0, 240, 255, 130)))
         painter.drawPath(vp)
 
-    def _draw_wizard_hat(self, painter: QPainter, sk: Dict):
+    def _draw_wizard_hat(self, painter: QPainter, sk: dict):
         hc = QColor(sk.get("hat_color", "#3C096C"))
         painter.setPen(QPen(QColor(sk["outline"]), 1.8))
         painter.setBrush(QBrush(hc))
@@ -1806,7 +1826,7 @@ class GoosePainter:
         painter.setBrush(QBrush(QColor("#FFD700")))
         painter.drawEllipse(QRectF(14.0, -123.0, 5.0, 5.0))
 
-    def _draw_coffee_cup(self, painter: QPainter, sk: Dict):
+    def _draw_coffee_cup(self, painter: QPainter, sk: dict):
         """Realistic coffee drinking: periodically lifts right to the BEAK and sips!"""
         sip_cycle = self.breathing_time % 7.0
         is_sipping = (2.6 <= sip_cycle <= 4.5)
@@ -1819,8 +1839,10 @@ class GoosePainter:
             painter.translate(34.0, -22.0)
 
         cp = QPainterPath()
-        cp.moveTo(0.0, 0.0); cp.lineTo(12.0, 0.0)
-        cp.lineTo(10.0, 14.0); cp.lineTo(2.0, 14.0)
+        cp.moveTo(0.0, 0.0)
+        cp.lineTo(12.0, 0.0)
+        cp.lineTo(10.0, 14.0)
+        cp.lineTo(2.0, 14.0)
         cp.closeSubpath()
 
         painter.setPen(QPen(QColor(sk["outline"]), 1.2))
@@ -1840,7 +1862,7 @@ class GoosePainter:
             painter.drawLine(QPointF(9.0, -4.0), QPointF(11.0, -11.0 - steam_y))
         painter.restore()
 
-    def _draw_dj_mode(self, painter: QPainter, sk: Dict):
+    def _draw_dj_mode(self, painter: QPainter, sk: dict):
         """Full DJ mode with chunky glowing neon headphones, turntable deck, and spinning vinyl!"""
         # 1. Glowing RGB DJ Headphones on goose head
         hcx, hcy = 16.0, -97.0
@@ -1882,7 +1904,7 @@ class GoosePainter:
         spin1 = (self.breathing_time * 360.0) % 360.0
         spin2 = (-self.breathing_time * 420.0) % 360.0
 
-        for vx, spin, col in [(dx + 16.0, spin1, "#00F0FF"), (dx + 56.0, spin2, "#F43F5E")]:
+        for vx, _spin, col in [(dx + 16.0, spin1, "#00F0FF"), (dx + 56.0, spin2, "#F43F5E")]:
             vy = dy + 12.0
             painter.setPen(QPen(QColor("#050508"), 1.0))
             painter.setBrush(QBrush(QColor("#0B0C10")))
