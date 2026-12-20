@@ -1,0 +1,64 @@
+name: 🐛 Bug report
+description: Report something broken, crashing, or behaving weirdly.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Do not paste API keys, private screenshots, or sensitive window titles.** Redact logs before attaching them.
+        For security vulnerabilities, use the private advisory link in SECURITY.md instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Da Goose Companion version
+      description: Shown in About or the tray tooltip (or commit hash if running from source).
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - Release installer
+        - Release portable EXE
+        - From source (python main.py)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows version & display scale
+      placeholder: "Windows 11 24H2, 150% scaling, 2 monitors"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Right-click the goose...
+        2. Click...
+        3. See...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redacted)
+      description: Right-click goose → Open Log Folder → da_goose.log. Remove any personal info or secrets.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, tray-unavailable, antivirus/SmartScreen messages, sound issues, etc.

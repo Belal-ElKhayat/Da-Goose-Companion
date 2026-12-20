@@ -1,0 +1,29 @@
+name: ✨ Feature request
+description: Suggest a new quip, skin, animation, chaos mode, or quality-of-life improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is it useful or fun?
+      description: A sentence or two is plenty.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Fit check
+      options:
+        - label: This keeps runtime dependencies limited to PyQt6 (no heavy new libraries or bundled media) or clearly explains why a dependency is needed.
+        - label: This does not add hidden network calls, telemetry, or plaintext API-key storage.
