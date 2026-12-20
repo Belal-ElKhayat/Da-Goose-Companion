@@ -232,4 +232,4 @@ The test suite runs headless with `QT_QPA_PLATFORM=offscreen` and covers config 
 - [SECURITY.md](SECURITY.md) — how to report vulnerabilities privately and how API keys are protected.
 - [CHANGELOG.md](CHANGELOG.md) — release history.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development, testing, packaging, signing, and release process.
-- License: see the repository's license file and metadata (check with the repository owner before redistribution).
+- License: no `LICENSE` file is currently present in this repository — check with the repository owner before redistributing or reusing the code.

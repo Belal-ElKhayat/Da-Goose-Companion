@@ -57,7 +57,7 @@ Add pure-logic tests where possible (config migrations, matching, Gemini parsing
 - Small, logical commits; explain the "why" in the message.
 - Update `CHANGELOG.md` under an "Unreleased" section for user-visible changes.
 - Include screenshots/GIFs for visual changes.
-- By contributing you agree your contributions are licensed under the repository's license.
+- By contributing you agree your contributions are licensed under the repository's license terms (see the repository owner if no `LICENSE` file is present).
 
 ## Release process
 
