@@ -1,39 +1,15 @@
-"""Da Goose Companion — Main entry point."""
+"""Da Goose Companion — launcher entry point.
 
-import signal
-import sys
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication
+Run from source with::
 
-from config_manager import ConfigManager
-from goose_window import GooseWindow
+    python main.py
 
+or::
 
-def main():
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-    app = QApplication(sys.argv)
-    app.setApplicationName("Da Goose Companion")
-    app.setApplicationDisplayName("Da Goose Companion")
-    app.setOrganizationName("DaGoose")
+    python -m da_goose
+"""
 
-    # IMPORTANT: False prevents Qt from terminating the app when modal dialogs (Settings) close!
-    # Explicit exit is handled cleanly via right-click menu -> Exit Da Goose.
-    app.setQuitOnLastWindowClosed(False)
-
-    # Allow Ctrl+C to kill the app from terminal
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
-    pulse = QTimer()
-    pulse.start(400)
-    pulse.timeout.connect(lambda: None)
-
-    config = ConfigManager()
-    goose = GooseWindow(config)
-    goose.show()
-
-    sys.exit(app.exec())
-
+from da_goose.app import main
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

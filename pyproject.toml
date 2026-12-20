@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "da-goose-companion"
+dynamic = ["version"]
+description = "A mischievous AI-powered desktop goose that lives on your Windows taskbar."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PyQt6>=6.7,<7",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Desktop Environment",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller==6.22.3",
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+]
+
+[project.gui-scripts]
+da-goose = "da_goose.app:main"
+
+[tool.setuptools.packages.find]
+include = ["da_goose*"]
+
+[tool.setuptools.package-data]
+da_goose = ["data/*.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "da_goose.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["venv", ".venv", "build", "dist", "installer"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    "E501",  # long vector-painting lines are more readable unwrapped
+    "B008",  # Qt APIs are commonly called in defaults/arguments
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["da_goose"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[tool.pyright]
+include = ["da_goose"]
+exclude = ["**/__pycache__", "venv", "build", "dist"]
+typeCheckingMode = "basic"
+reportMissingImports = "none"

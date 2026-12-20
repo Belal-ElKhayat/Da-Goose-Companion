@@ -7,8 +7,8 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider,
     QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
-from config_manager import ConfigManager
-from goose_painter import SKINS
+from .config_manager import ConfigManager
+from .goose_painter import SKINS
 
 STYLE = """
 QDialog { background:#1A1C23; color:#E2E8F0; font-family:'Segoe UI',system-ui,sans-serif; font-size:13px; }

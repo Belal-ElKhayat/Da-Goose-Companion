@@ -28,7 +28,7 @@ from PyQt6.QtGui import (
     QRadialGradient,
 )
 
-from sound_effects import SoundFX
+from .sound_effects import SoundFX
 
 SKINS: Dict[str, Dict] = {
     "classic": {

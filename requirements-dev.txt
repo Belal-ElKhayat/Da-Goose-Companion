@@ -1,0 +1,7 @@
+# Development, testing, linting, and packaging tools
+-r requirements.txt
+
+pyinstaller==6.22.3
+pytest==9.2.0
+ruff==0.17.8
+mypy==2.5.0

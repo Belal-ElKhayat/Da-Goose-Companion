@@ -26,13 +26,13 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
-from ai_worker import GeminiScreenPeekWorker, capture_desktop_thumbnail
-from config_manager import ConfigManager
-from goose_painter import SKINS, GoosePainter
-from settings_dialog import SettingsDialog
-from sound_effects import SoundFX
-from speech_bubble import SpeechBubble
-from window_monitor import WindowMonitorWorker
+from .ai_worker import GeminiScreenPeekWorker, capture_desktop_thumbnail
+from .config_manager import ConfigManager
+from .goose_painter import SKINS, GoosePainter
+from .settings_dialog import SettingsDialog
+from .sound_effects import SoundFX
+from .speech_bubble import SpeechBubble
+from .window_monitor import WindowMonitorWorker
 
 IDLE_QUIPS = [
     "Honk! Just keeping your taskbar warm and aerodynamic.",

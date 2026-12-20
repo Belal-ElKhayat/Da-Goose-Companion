@@ -3,17 +3,41 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# PyInstaller build junk (Do not upload builds or specs)
+# PyInstaller build output (the .spec file IS tracked; build/dist are not)
 build/
 dist/
-*.spec
+*.manifest
 
 # Virtual Environments
 venv/
+.venv/
 env/
 ENV/
 
-# Local configuration & Secrets (PREVENTS API KEY LEAKS)
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv-pyright/
+htmlcov/
+.coverage
+coverage.xml
+
+# Local configuration, logs & Secrets (PREVENTS API KEY LEAKS)
 config.json
+config.json.tmp
+config.json.bak
+*.log
+logs/
 .env
 *.key
+
+# Installer output
+installer/Output/
+
+# OS / editor clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+.idea/
+.vscode/
