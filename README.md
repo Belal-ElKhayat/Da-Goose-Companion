@@ -5,7 +5,6 @@
 **Version 1.1.0** · Windows 10/11 · Python 3.10+
 
 ![Da Goose Companion](assets/Untitled.png)
-![Version](assets/badge-version.svg)
 
 Da Goose Companion is a local-first Windows desktop app. The goose is drawn procedurally (PyQt6 vector paths, no sprite sheets) and sits on a swivel chair on your taskbar. It has 22 idle animations, 11 skins, five chaos modes, a Doomscroll Guard that inspects window titles/processes locally, a bundled sound pack with a user override folder, and an optional AI Screen Peeker that sends a downscaled JPEG of your screen to Google Gemini only when you trigger a peek or enable Auto Peek.
 
@@ -50,7 +49,7 @@ The guard watches the active window title and process name locally (no screensho
 
 ### 🔊 Sounds: bundled pack + synthesized fallbacks
 
-The default sound pack ships 19 mono 44.1 kHz 16-bit WAV clips (`assets/sounds/default/`) derived from three owner-supplied recordings: honks (6), a happy greet, short chatter, angry honks (4), gosling peeps (3), a tackle thud, and a capture blip. Missing or unreadable groups fall back to synthesized sounds in `da_goose/sound_effects.py`; events without recordings (explosion, bell, wing flap, footsteps, chomp, UI ticks) are synthesized. A master volume slider and per-sound rate limiting/anti-overlap apply. See [assets/sounds/README.md](assets/sounds/README.md) for the regeneration recipe.
+The default sound pack ships 19 mono 44.1 kHz 16-bit WAV clips (`assets/sounds/default/`) derived from three owner-supplied CC0 recordings: honks (6), a happy greet, short chatter, angry honks (4), gosling peeps (3), a tackle thud, and a capture blip. Missing or unreadable groups fall back to synthesized sounds in `da_goose/sound_effects.py`; events without recordings (explosion, bell, wing flap, footsteps, chomp, UI ticks) are synthesized. A master volume slider and per-sound rate limiting/anti-overlap apply. See [assets/sounds/README.md](assets/sounds/README.md) for the regeneration recipe.
 
 ### 🖥️ Windows Integration
 
@@ -64,33 +63,13 @@ The default sound pack ships 19 mono 44.1 kHz 16-bit WAV clips (`assets/sounds/d
 
 ## 📸 Visuals
 
-| Skins gallery | Social preview (1280x640) |
+| Skins gallery (all 11 skins) | Social preview (1280x640) |
 | :--- | :--- |
 | ![Skins gallery](assets/skins-gallery.png) | ![Social preview](assets/social-preview.png) |
 
-| Idle (speech bubble typing) | Roaming | Goose Heist (steal + return) |
-| :--- | :--- | :--- |
-| ![Idle animation GIF](assets/goose-idle.gif) | ![Roaming GIF](assets/goose-roam.gif) | ![Goose Heist GIF](assets/goose-heist.gif) |
+### Screenshots
 
-Feature cards:
-
-| AI Screen Peeker | Doomscroll Guard | Roaming & Goose Heist |
-| :--- | :--- | :--- |
-| ![AI Screen Peeker](assets/feature-cards/ai-screen-peeker.png) | ![Doomscroll Guard](assets/feature-cards/doomscroll-guard.png) | ![Roaming & Goose Heist](assets/feature-cards/roaming-goose-heist.png) |
-
-| Skins & Animations | Sounds | Chaos Modes |
-| :--- | :--- | :--- |
-| ![Skins and Animations](assets/feature-cards/skins-and-animations.png) | ![Goose Sounds](assets/feature-cards/goose-sounds.png) | ![Chaos Modes](assets/feature-cards/chaos-modes.png) |
-
-| Naps | Version badge |
-| :--- | :--- |
-| ![Quiet Nap](assets/feature-cards/quiet-nap.png) | ![Version badge](assets/badge-version.svg) |
-
-## 🖼️ Screenshots
-
-| Goose on the taskbar | Context menu |
-| :--- | :--- |
-| ![Da Goose on the taskbar](assets/screenshots/goose-on-taskbar.png) | ![Context menu](assets/screenshots/context-menu.png) |
+Real 2x captures of the app's Qt widgets on Windows (`QWidget.grab()` on the real Windows Qt platform — not offscreen), rendered on a clean dark backdrop with padding and a soft shadow. `tools/make_readme_visuals.py` verifies each image objectively before writing it: non-blank pixel variance, subject fully inside the frame, no clipped label/button/tab/menu text, readable text contrast, expected size, and no personal data.
 
 | Settings: AI Screen Peeker | Settings: Doomscroll Guard |
 | :--- | :--- |
@@ -100,13 +79,9 @@ Feature cards:
 | :--- | :--- |
 | ![Settings: Appearance](assets/screenshots/settings-appearance.png) | ![About dialog](assets/screenshots/about-dialog.png) |
 
-| First-run consent | Doomscroll Guard (legacy) |
+| First-run privacy consent | Right-click menu |
 | :--- | :--- |
-| ![First-run consent dialog](assets/screenshots/consent-dialog.png) | ![Doomscroll Guard](assets/doomscroll_guard.png) |
-
-| AI Screen Peeker (legacy) | Settings (legacy) |
-| :--- | :--- |
-| ![AI Screen Peeker](assets/screen_peeker.png) | ![Settings dialog](assets/settings_preview.png) |
+| ![First-run consent dialog](assets/screenshots/consent-dialog.png) | ![Right-click menu](assets/screenshots/context-menu.png) |
 
 ## 📥 Installation
 
@@ -326,4 +301,4 @@ Some modules exist but are not wired into the UI yet:
 - [CHANGELOG.md](CHANGELOG.md) — release history.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development, testing, packaging, signing, and release process.
 - License: this project is MIT-licensed; see [LICENSE](LICENSE).
-- Sound credits: see [assets/sounds/LICENSES.md](assets/sounds/LICENSES.md) (source attribution rows for two of the three recordings are still placeholders).
+- **Sound credits:** Thanks to the Freesound contributors — **jahjahjahjah**, **ChunaawChika09**, and **wjoojoo** — for their CC0 recordings used in the bundled sound pack. Full attribution, licenses, and modification notes are in [assets/sounds/LICENSES.md](assets/sounds/LICENSES.md).
