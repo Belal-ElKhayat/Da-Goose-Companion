@@ -1,10 +1,17 @@
-# Da Goose Companion
+<p align="center">
+  <img src="assets/Untitled.png" alt="Da Goose Companion" width="100%">
+</p>
 
-> A mischievous desktop goose companion that lives on your Windows taskbar: it roams, steals your shiny things, watches for doomscrolling, and can optionally ask a Google Gemini peek at your screen — with your consent.
+<p align="center">
+  <em>A mischievous desktop goose companion that lives on your Windows taskbar — it roams, steals your shiny things, watches for doomscrolling, and can optionally take a Google Gemini peek at your screen, with your consent.</em>
+</p>
 
-**Version 1.1.0** · Windows 10/11 · Python 3.10+
-
-![Da Goose Companion](assets/Untitled.png)
+<p align="center">
+  <a href="https://github.com/Belal-ElKhayat/Da-Goose-Companion/releases"><img alt="Version 1.1.0" src="https://img.shields.io/badge/version-1.1.0-1f6feb?style=flat-square"></a>
+  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2EA043?style=flat-square"></a>
+</p>
 
 Da Goose Companion is a local-first Windows desktop app. The goose is drawn procedurally (PyQt6 vector paths, no sprite sheets) and sits on a swivel chair on your taskbar. It has 22 idle animations, 11 skins, five chaos modes, a Doomscroll Guard that inspects window titles/processes locally, a bundled sound pack with a user override folder, and an optional AI Screen Peeker that sends a downscaled JPEG of your screen to Google Gemini only when you trigger a peek or enable Auto Peek.
 
@@ -63,11 +70,29 @@ The default sound pack ships 19 mono 44.1 kHz 16-bit WAV clips (`assets/sounds/d
 
 ## 📸 Visuals
 
-| Skins gallery (all 11 skins) | Social preview (1280x640) |
-| :--- | :--- |
-| ![Skins gallery](assets/skins-gallery.png) | ![Social preview](assets/social-preview.png) |
+<p align="center">
+  <img src="assets/skins-gallery.png" alt="Da Goose Companion skins gallery — all 11 skins" width="100%">
+</p>
 
-The Settings dialog (opened from **Preferences** in the right-click menu) has three tabs: **AI Screen Peeker** (API key, model, personality, Auto Peek, capture mode, and exclusions), **Doomscroll Guard** (enable toggle, thresholds, keywords, allowlist, Boss Chase, and snooze), and **Appearance** (skin, chair, scale, sound, startup, and log folder). A first-run consent dialog explains the local-only behavior and optional Gemini data flow, and the About dialog shows the version, privacy summary, license, and credits.
+<p align="center">
+  <sub><strong>All 11 skins</strong> — classic · smoking · coder · cooker · detective · ninja · king · duck · cyberpunk · wizard · coffee</sub>
+</p>
+
+<p align="center">
+  <img src="assets/social-preview.png" alt="Da Goose Companion social preview" width="100%">
+</p>
+
+### ⚙️ Settings at a glance
+
+The Settings dialog (opened from **Preferences** in the right-click menu) has three tabs:
+
+| Tab | What's inside |
+| :--- | :--- |
+| 🤖 **AI Screen Peeker** | API key, model, personality, Auto Peek, capture mode, and capture exclusions. |
+| 🛡️ **Doomscroll Guard** | Enable toggle, thresholds, keywords, allowlist, Boss Chase, and snooze. |
+| 🎨 **Appearance** | Skin, chair, scale, sound, startup, and log folder. |
+
+A first-run consent dialog explains the local-only behavior and optional Gemini data flow, and the About dialog shows the version, privacy summary, license, and credits.
 
 ## 📥 Installation
 
