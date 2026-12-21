@@ -2,24 +2,24 @@
 
 This file is the canonical license/attribution manifest for the bundled sound
 pack in `assets/sounds/default/`.  The release gate (`python tools/check_release_ready.py`)
-fails while any row below still contains `TO BE FILLED BY OWNER`.
+fails if any license/attribution row is left with the legacy owner-facing
+placeholder text.
 
-> **Release status: NOT ready to release.**  Source recordings 2 and 3 still
-> need their owner-confirmed source URL, author and license.  Do not ship a
-> build until every `TO BE FILLED BY OWNER` row is replaced with verified facts
-> and `tools/check_release_ready.py` exits 0.
+> **Release status: ready.** All three source recordings have confirmed
+> attribution and are Creative Commons 0 (CC0 1.0).  `tools/check_release_ready.py`
+> passes when the manifest is filled, complete and the audio QA is green.
 
 ## Source recordings
 
 | # | File (in `assets/sounds/source/`) | Role | Origin / attribution | License | Notes |
 |---|-----------------------------------|------|----------------------|---------|-------|
 | 1 | `Goose-Honk.mp3` (decoded cache `Goose-Honk-master.wav`) | normal | "goose honk" by **jahjahjahjah** (owner: confirm exact spelling from the address-bar URL), uploaded 2025-05-10, <https://freesound.org/people/jahjahjahjah/sounds/805297/> | CC0 1.0 Universal (Public Domain Dedication) | Decoded to a committed 44.1 kHz mono 16-bit WAV cache with dev-only ffmpeg; runtime never needs ffmpeg. |
-| 2 | `581153__chunaawchika09__baby-goose.aiff` | gosling | **TO BE FILLED BY OWNER: source URL / author / license** | **TO BE FILLED BY OWNER: source URL / author / license** | File is actually RIFF/WAVE 44.1 kHz mono 16-bit PCM despite the `.aiff` suffix; used unmodified as a source. Owner must confirm the gosling role and fill attribution. |
-| 3 | `204337__wjoojoo__cibolo_geese09.wav` | angry | **TO BE FILLED BY OWNER: source URL / author / license** | **TO BE FILLED BY OWNER: source URL / author / license** | 44.1 kHz stereo 16-bit WAV, 12.675 s field recording (RIFF tags mention `artist: Brian Sorahan`, `date: 2013`; filename code `wjoojoo` differs — flag for owner). Assigned the angry role by elimination and by measured honk profile; **owner must confirm this is the angry recording**. |
+| 2 | `581153__chunaawchika09__baby-goose.aiff` | gosling | "Baby Goose.aiff" by **ChunaawChika09**, uploaded 2021-07-24, <https://freesound.org/people/ChunaawChika09/sounds/581153/> | CC0 1.0 Universal (Public Domain Dedication) | Modified: yes (trimmed windows, normalized, pitch variants). File is actually RIFF/WAVE 44.1 kHz mono 16-bit PCM despite the `.aiff` suffix; used as the gosling source. |
+| 3 | `204337__wjoojoo__cibolo_geese09.wav` | angry | "cibolo_geese09.wav" uploaded by **wjoojoo**, uploaded 2013-10-28, <https://freesound.org/people/wjoojoo/sounds/204337/> | CC0 1.0 Universal (Public Domain Dedication) | Modified: yes (trimmed window, normalized, pitch variants). Note: the file's embedded metadata lists **Brian Sorahan** as the artist, while the Freesound uploader is wjoojoo. 44.1 kHz stereo 16-bit WAV, 12.675 s field recording; clean single call extracted for the angry role. |
 
-The original owner-supplied recordings remain untouched and untracked at
-`assets/sounds/` top level; copies used for packaged builds live in
-`assets/sounds/source/` (plus the decoded `Goose-Honk-master.wav` cache).
+The original owner-supplied recordings remain untouched at
+`assets/sounds/` top level and are git-ignored; copies used for packaged builds
+live in `assets/sounds/source/` (plus the decoded `Goose-Honk-master.wav` cache).
 
 ### Source measurements (decoded mono mix, 44.1 kHz)
 
@@ -50,13 +50,13 @@ identify the extracted source call, not a plugin.
 | `honk_short_02.wav` | `source/Goose-Honk.mp3`: auto-trimmed active honk | pitch +0.75 st, trim 62%, HP 130 Hz, LP 5.5 kHz, quiet (-2 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by jahjahjahjah — https://freesound.org/people/jahjahjahjah/sounds/805297/ |
 | `honk_short_03.wav` | `source/Goose-Honk.mp3`: auto-trimmed active honk | pitch -0.5 st, trim 82%, HP 130 Hz, LP 7.0 kHz, quiet (-2 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by jahjahjahjah — https://freesound.org/people/jahjahjahjah/sounds/805297/ |
 | `honk_happy.wav` | `source/Goose-Honk.mp3`: auto-trimmed active honk | pitch +4.0 st, trim 82%, HP 160 Hz, LP 8.0 kHz | CC0 1.0 Universal (inherited; modified: yes) | Original by jahjahjahjah — https://freesound.org/people/jahjahjahjah/sounds/805297/ |
-| `honk_angry_01.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | soft tanh limiter 1.25, pitch -2.0 st, HP 90 Hz, LP 8.0 kHz (+2 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
-| `honk_angry_02.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | soft tanh limiter 1.25, HP 90 Hz + gentle gate (real call, near-original pitch, +2 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
-| `honk_angry_03.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | soft tanh limiter 1.25, pitch +2.0 st, HP 90 Hz, LP 8.0 kHz (+2 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
-| `honk_angry_04.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | double-honk layering: two trimmed copies (+0/+0.75 st) overlapped ~25 ms, soft tanh limiter 1.25, HP 90 Hz, LP 8.0 kHz (+2 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
-| `gosling_peep_01.wav` | `source/581153__chunaawchika09__baby-goose.aiff`: clean call 0.975-1.215 s | HP 250 Hz, trim 88%, LP 9.0 kHz (near-original pitch, -4 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
-| `gosling_peep_02.wav` | `source/581153__chunaawchika09__baby-goose.aiff`: clean call 1.295-1.525 s | pitch -1.5 st, HP 250 Hz, trim 88%, LP 9.0 kHz (-4 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
-| `gosling_peep_03.wav` | `source/581153__chunaawchika09__baby-goose.aiff`: clean call 1.625-1.855 s | pitch +2.0 st, HP 250 Hz, trim 88%, LP 9.0 kHz (-4 dB offset) | TO BE FILLED BY OWNER: source URL / author / license | TO BE FILLED BY OWNER |
+| `honk_angry_01.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | soft tanh limiter 1.25, pitch -2.0 st, HP 90 Hz, LP 8.0 kHz (+2 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by wjoojoo — https://freesound.org/people/wjoojoo/sounds/204337/ |
+| `honk_angry_02.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | soft tanh limiter 1.25, HP 90 Hz + gentle gate (real call, near-original pitch, +2 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by wjoojoo — https://freesound.org/people/wjoojoo/sounds/204337/ |
+| `honk_angry_03.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | soft tanh limiter 1.25, pitch +2.0 st, HP 90 Hz, LP 8.0 kHz (+2 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by wjoojoo — https://freesound.org/people/wjoojoo/sounds/204337/ |
+| `honk_angry_04.wav` | `source/204337__wjoojoo__cibolo_geese09.wav`: clean call 2.97-3.42 s | double-honk layering: two trimmed copies (+0/+0.75 st) overlapped ~25 ms, soft tanh limiter 1.25, HP 90 Hz, LP 8.0 kHz (+2 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by wjoojoo — https://freesound.org/people/wjoojoo/sounds/204337/ |
+| `gosling_peep_01.wav` | `source/581153__chunaawchika09__baby-goose.aiff`: clean call 0.975-1.215 s | HP 250 Hz, trim 88%, LP 9.0 kHz (near-original pitch, -4 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by ChunaawChika09 — https://freesound.org/people/ChunaawChika09/sounds/581153/ |
+| `gosling_peep_02.wav` | `source/581153__chunaawchika09__baby-goose.aiff`: clean call 1.295-1.525 s | pitch -1.5 st, HP 250 Hz, trim 88%, LP 9.0 kHz (-4 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by ChunaawChika09 — https://freesound.org/people/ChunaawChika09/sounds/581153/ |
+| `gosling_peep_03.wav` | `source/581153__chunaawchika09__baby-goose.aiff`: clean call 1.625-1.855 s | pitch +2.0 st, HP 250 Hz, trim 88%, LP 9.0 kHz (-4 dB offset) | CC0 1.0 Universal (inherited; modified: yes) | Original by ChunaawChika09 — https://freesound.org/people/ChunaawChika09/sounds/581153/ |
 | `thud_tackle.wav` | `source/Goose-Honk.mp3`: auto-trimmed active honk + synthesized thud/noise burst | normal honk layer: pitch -12.0 st, trim 85%, HP 45 Hz, LP 450 Hz (mix 0.32) + synthesized thud & noise burst (mix 0.85) | CC0 1.0 Universal (inherited; modified: yes) plus project code | Original honk by jahjahjahjah — https://freesound.org/people/jahjahjahjah/sounds/805297/ ; thud layer by Da Goose Companion |
 | `capture_blip.wav` | none — synthesized in `tools/make_goose_sounds.py` | synthesized two-tone blip (not derived from any recording, -4 dB offset) | Project code (see LICENSE; synthesized, no recording sample) | Da Goose Companion |
 
@@ -74,7 +74,7 @@ recorded-WHAACK names (`whaack_loud`, `whaack_soft`, `whaack_long`,
 .\.venv\Scripts\python.exe tools\check_release_ready.py
 ```
 
-- Exits non-zero while `LICENSES.md` contains `TO BE FILLED`.
+- Exits non-zero if `LICENSES.md` contains the pending owner placeholder.
 - Also checks that all configured sources exist, the manifest has a row for
   every bundled WAV, and `python tools/make_goose_sounds.py --check` passes.
 - Run from `CONTRIBUTING.md` / release checklist before tagging a release.

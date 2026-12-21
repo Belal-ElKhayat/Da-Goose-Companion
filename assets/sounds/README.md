@@ -22,8 +22,8 @@ attribution/license manifest and measured source properties.
 - `tools/sound_sources.json` — `role -> [source files]` mapping plus per-source
   extraction windows and attribution metadata.  Adding another recording to a
   role only requires a config edit.
-- `tools/check_release_ready.py` — release gate (pending license placeholders
-  fail the build; manifest coverage and audio QA are checked).
+- `tools/check_release_ready.py` — release gate (fails if any legacy license
+  placeholder returns; manifest coverage and audio QA are checked).
 
 ## Regenerating / checking
 

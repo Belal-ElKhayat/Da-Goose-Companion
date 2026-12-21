@@ -214,7 +214,9 @@ class AboutDialog(QDialog):
         info = QLabel(
             f"Version {__version__} · Windows 10/11 · Python 3.10+\n"
             "Privacy: no telemetry. Optional AI peeks use your own Gemini API key — see PRIVACY.md.\n"
-            "License: MIT — see LICENSE in the repository."
+            "License: MIT — see LICENSE in the repository.\n"
+            "Sound credits: thanks to Freesound contributors jahjahjahjah, ChunaawChika09 and "
+            "wjoojoo (CC0) — see assets/sounds/LICENSES.md."
         )
         info.setObjectName("muted")
         info.setWordWrap(True)

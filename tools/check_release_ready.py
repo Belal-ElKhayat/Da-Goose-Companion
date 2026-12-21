@@ -8,9 +8,8 @@ Checks (stdlib-only):
    ``LICENSES.md`` and vice versa.
 3. Every WAV passes the objective QA in ``tools/make_goose_sounds.py``.
 
-Exit code is 0 only when every check passes.  The project is deliberately
-*not* release-ready while source recordings 2 and 3 lack owner-confirmed
-license/attribution (see ``assets/sounds/LICENSES.md``).
+Exit code is 0 only when every check passes.  The gate stays red if any
+license/attribution placeholder is reintroduced (see ``assets/sounds/LICENSES.md``).
 """
 
 from __future__ import annotations

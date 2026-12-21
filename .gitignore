@@ -35,6 +35,11 @@ logs/
 # Installer output
 installer/Output/
 
+# Owner-supplied raw sound originals (kept local only; do not delete)
+/assets/sounds/204337__wjoojoo__cibolo_geese09.wav
+/assets/sounds/581153__chunaawchika09__baby-goose.aiff
+/assets/sounds/Goose-Honk.mp3
+
 # OS / editor clutter
 Thumbs.db
 desktop.ini

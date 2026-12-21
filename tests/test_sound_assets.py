@@ -46,14 +46,18 @@ def test_sources_are_configured_by_role_and_present():
     assert "CC0" in normal_meta["license"]
     assert normal_meta["author"] == "jahjahjahjah"
     assert "805297" in normal_meta["url"]
-    # Source 2 and 3 attribution must never be fabricated.
-    for filename in (
-        "204337__wjoojoo__cibolo_geese09.wav",
-        "581153__chunaawchika09__baby-goose.aiff",
+    # Source 2 and 3 attribution is filled from the owner-confirmed Freesound pages.
+    for filename, suffix, author in (
+        ("204337__wjoojoo__cibolo_geese09.wav", "204337", "wjoojoo"),
+        ("581153__chunaawchika09__baby-goose.aiff", "581153", "ChunaawChika09"),
     ):
         meta = config.sources[filename].meta
         joined = " ".join(str(meta.get(k, "")) for k in ("author", "license", "url"))
-        assert "TO BE FILLED BY OWNER" in joined
+        assert "TO BE FILLED BY OWNER" not in joined
+        assert meta["author"] == author
+        assert "CC0" in meta["license"]
+        assert suffix in meta["url"]
+        assert meta["url"].startswith("https://freesound.org/")
 
 
 def test_config_validation_requires_known_assigned_sources_and_windows(tmp_path):
@@ -202,8 +206,8 @@ def test_licenses_manifest_covers_every_wav_and_has_source_metadata():
     assert gate.check_manifest_coverage(text, DEFAULT_DIR) == []
     listed = gate.manifest_wav_names(text)
     assert listed == wavs
-    # All three source recordings are documented by filename, with the pending
-    # owner fields explicit rather than invented.
+    # All three source recordings are documented by filename with their filled
+    # owner-confirmed attribution; no pending placeholder remains.
     for filename in (
         "Goose-Honk.mp3",
         "204337__wjoojoo__cibolo_geese09.wav",
@@ -211,7 +215,12 @@ def test_licenses_manifest_covers_every_wav_and_has_source_metadata():
     ):
         assert filename in text
     assert "CC0" in text
-    assert gate.PLACEHOLDER in text
+    assert gate.PLACEHOLDER not in text
+    for author in ("jahjahjahjah", "ChunaawChika09", "wjoojoo"):
+        assert author in text
+    assert "freesound.org/people/" in text
+    for sound_id in ("805297", "581153", "204337"):
+        assert sound_id in text
 
 
 def test_release_gate_blocks_pending_rows_and_passes_when_filled(tmp_path):
