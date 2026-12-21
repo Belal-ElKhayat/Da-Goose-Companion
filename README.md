@@ -67,21 +67,7 @@ The default sound pack ships 19 mono 44.1 kHz 16-bit WAV clips (`assets/sounds/d
 | :--- | :--- |
 | ![Skins gallery](assets/skins-gallery.png) | ![Social preview](assets/social-preview.png) |
 
-### Screenshots
-
-Real 2x captures of the app's Qt widgets on Windows (`QWidget.grab()` on the real Windows Qt platform — not offscreen), rendered on a clean dark backdrop with padding and a soft shadow. `tools/make_readme_visuals.py` verifies each image objectively before writing it: non-blank pixel variance, subject fully inside the frame, no clipped label/button/tab/menu text, readable text contrast, expected size, and no personal data.
-
-| Settings: AI Screen Peeker | Settings: Doomscroll Guard |
-| :--- | :--- |
-| ![Settings: AI Screen Peeker](assets/screenshots/settings-ai.png) | ![Settings: Doomscroll Guard](assets/screenshots/settings-guard.png) |
-
-| Settings: Appearance | About dialog |
-| :--- | :--- |
-| ![Settings: Appearance](assets/screenshots/settings-appearance.png) | ![About dialog](assets/screenshots/about-dialog.png) |
-
-| First-run privacy consent | Right-click menu |
-| :--- | :--- |
-| ![First-run consent dialog](assets/screenshots/consent-dialog.png) | ![Right-click menu](assets/screenshots/context-menu.png) |
+The Settings dialog (opened from **Preferences** in the right-click menu) has three tabs: **AI Screen Peeker** (API key, model, personality, Auto Peek, capture mode, and exclusions), **Doomscroll Guard** (enable toggle, thresholds, keywords, allowlist, Boss Chase, and snooze), and **Appearance** (skin, chair, scale, sound, startup, and log folder). A first-run consent dialog explains the local-only behavior and optional Gemini data flow, and the About dialog shows the version, privacy summary, license, and credits.
 
 ## 📥 Installation
 

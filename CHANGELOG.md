@@ -20,7 +20,7 @@ First stable release. See the per-section notes below for everything that change
 - Bundled sound pack: 19 mono 44.1 kHz 16-bit WAV clips in `assets/sounds/default/` (groups `honk`, `honk_happy`, `honk_short`, `honk_angry`, `gosling_peep`, `thud_tackle`, `capture_blip`) derived from three owner-supplied CC0 Freesound recordings, plus a user override pack at `%APPDATA%\DaGooseCompanion\sounds\`; unsupplied groups fall back to the bundled pack, and missing or unreadable groups fall back to synthesized sounds.
 - Procedural sound engine upgrades: master volume (0–100%) stored in config, cached WAV bytes pre-generated off the GUI thread, rate limiting/anti-overlap, silent failure when disabled/non-Windows, nasal/reedy goose honks with pitch glides and three subtle variants per honk, shared DC removal/edge fades/loudness normalization, and a new capture blip.
 - Production packaging: `main.spec` with app icon (`assets/da_goose.ico`), Windows version metadata (`assets/version_info.txt`), bundled `da_goose/data/*.json`; Inno Setup installer script with uninstaller and optional desktop/startup entries.
-- Repository docs & automation: rewritten README, PRIVACY.md, SECURITY.md, CHANGELOG.md, CONTRIBUTING.md, issue templates, GitHub Actions CI and tagged release workflow with optional Authenticode signing and `SHA256SUMS.txt`; approved skins gallery and social preview plus objectively checked 2x UI screenshots (Settings tabs, About, consent dialog, right-click menu) captured by `tools/make_readme_visuals.py` on the real Windows Qt platform.
+- Repository docs & automation: rewritten README, PRIVACY.md, SECURITY.md, CHANGELOG.md, CONTRIBUTING.md, issue templates, GitHub Actions CI and tagged release workflow with optional Authenticode signing and `SHA256SUMS.txt`; approved skins gallery and social preview in `assets/`.
 - Pytest suite covering config, secure storage, keyword matching/thresholds, Gemini request/response parsing, sound synthesis, anchoring, update version checks, and speech timing.
 
 ### Changed
@@ -33,7 +33,7 @@ First stable release. See the per-section notes below for everything that change
 - Screen capture now uses the monitor under the cursor (or active window in active-window mode) on the GUI thread and passes bytes to the worker thread; manual peeks have a short cooldown and an audible/visible capture indicator.
 - Settings persistence fixes: default config is deep-copied, scale slider rounding works, and `goose_scale` is applied consistently in window size, bubble layout, and paint scaling.
 - Sounds are centrally configured at startup and after settings save; honk settings now include volume, caching, rate limiting, and safer playback.
-- Assets use lowercase, URL-safe filenames; the stale `main_preview.png` and unapproved generated visuals were removed, and the README embeds the approved skins gallery, social preview, and checked 2x UI screenshots.
+- Assets use lowercase, URL-safe filenames; the stale `main_preview.png` and unapproved generated visuals were removed, and the README embeds the approved skins gallery and social preview.
 - Requirements split into runtime (`requirements.txt`: PyQt6 only) and dev (`requirements-dev.txt`), with packaging/lint/type/test configuration in `pyproject.toml`.
 
 ### Fixed
