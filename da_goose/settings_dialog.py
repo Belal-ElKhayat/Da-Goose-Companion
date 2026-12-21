@@ -65,6 +65,7 @@ QPushButton:disabled { color:#718096; background:#20242E; }
 QPushButton#primaryBtn { background:#FFD23F; color:#1A202C; border:none; }
 QPushButton#primaryBtn:hover { background:#FFE066; }
 QPushButton#primaryBtn:focus { border:1px solid #FFFFFF; }
+QPushButton#eyeBtn { padding:0px; }
 QFrame#settingsHeader { background:#20242E; border:1px solid #2F3542; border-radius:10px; }
 QLabel#settingsTitle { color:#F8FAFC; font-size:16px; font-weight:700; }
 QLabel#settingsSub { color:#94A3B8; font-size:11px; }
@@ -158,6 +159,7 @@ class SettingsDialog(QDialog):
         self.api_key.setPlaceholderText("Paste your Gemini API key (aistudio.google.com)…")
         key_row.addWidget(self.api_key, 1)
         self.eye_btn = QPushButton("👁️")
+        self.eye_btn.setObjectName("eyeBtn")
         self.eye_btn.setFixedWidth(38)
         self.eye_btn.setToolTip("Show or hide the API key")
         self.eye_btn.clicked.connect(self._toggle_key)

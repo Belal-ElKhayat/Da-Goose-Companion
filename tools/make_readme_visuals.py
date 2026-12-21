@@ -1,702 +1,894 @@
-"""Generate the README visuals for Da Goose Companion, reproducibly.
+"""Capture and objectively verify the README UI screenshots.
 
-Everything here is drawn with the project's own code: the goose art comes from
-:class:`da_goose.goose_painter.GoosePainter`, the speech bubble from
-:class:`da_goose.speech_bubble.SpeechBubble`, and the UI shots are real widget
-renders of ``SettingsDialog``, ``AboutDialog``, ``FirstRunConsentDialog``, the
-shared tray/right-click ``QMenu`` and the ``GooseWindow`` overlay.  No external
-images, stock art or third-party characters are used.
+Only real widget renders of the shipped PyQt6 dialogs/menu are produced:
+``SettingsDialog`` (one shot per tab), ``AboutDialog``, ``FirstRunConsentDialog``
+and the shared right-click ``QMenu``.  They are grabbed with ``QWidget.grab()``
+on the real Windows Qt platform (the script refuses to run on ``offscreen`` or
+any non-Windows platform), at 2x scale via ``QT_SCALE_FACTOR=2``.  Each panel is
+placed on a clean solid dark background with padding and a soft shadow.
 
-Screenshots are taken with ``QWidget.grab()`` on the real Windows Qt platform
-(never offscreen, which mis-renders fonts) with ``WA_DontShowOnScreen`` so no
-window flashes on the desktop, then composited on a neutral illustrated
-backdrop.  They are widget renders, not photographs of the owner's desktop.
+Every generated image must pass these automated gates (the script exits
+non-zero if any check fails):
 
-Fonts: "Segoe UI" ships with Windows and is used for on-screen rendering only
-(it is never redistributed).  No other fonts are required.
+* non-blank (grayscale standard deviation and colour-count thresholds);
+* exact expected output size (widget size at 2x + padding) and <= 4 MB;
+* subject (including shadow) fully inside the frame with a clear margin;
+* solid clean background on the outer border;
+* no clipped text in labels, buttons, checkboxes, tabs, combos, text areas,
+  group boxes or menu actions (required size/scroll range checks);
+* readable WCAG contrast (>= 3.0:1) between every text widget's foreground and
+  background pixels;
+* no personal data (no API key, no username, no private/user home path) in the
+  rendered widget text or in the saved PNG.
+
+The approved ``assets/skins-gallery.png`` and ``assets/social-preview.png`` are
+intentionally NOT generated here and are left untouched.
 
 Usage::
 
     .\\venv\\Scripts\\python.exe tools\\make_readme_visuals.py
-    .\\venv\\Scripts\\python.exe tools\\make_readme_visuals.py --only skins gallery
+    .\\venv\\Scripts\\python.exe tools\\make_readme_visuals.py --only menu about
     .\\venv\\Scripts\\python.exe tools\\make_readme_visuals.py --list
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
+import re
+import shutil
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+
+# Must be configured before Qt creates the QApplication/platform integration.
+os.environ.pop("QT_QPA_PLATFORM", None)
+os.environ["QT_SCALE_FACTOR"] = "2"
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PyQt6.QtCore import QRect, QRectF, Qt  # noqa: E402
-from PyQt6.QtGui import (  # noqa: E402
-    QBrush,
-    QColor,
-    QFont,
-    QFontMetrics,
-    QImage,
-    QLinearGradient,
-    QPainter,
-    QPen,
-    QPixmap,
-    QRadialGradient,
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat  # noqa: E402
+from PyQt6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PyQt6.QtGui import QFontMetrics, QImage, QTextDocument  # noqa: E402
+from PyQt6.QtWidgets import (  # noqa: E402
+    QAbstractButton,
+    QAbstractScrollArea,
+    QApplication,
+    QComboBox,
+    QGroupBox,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QTabBar,
+    QTabWidget,
+    QTextBrowser,
+    QTextEdit,
+    QWidget,
 )
-from PyQt6.QtWidgets import QApplication, QMenu, QTabWidget  # noqa: E402
-
-from da_goose.goose_painter import SKINS, GoosePainter  # noqa: E402
-from da_goose.goose_window import DESIGN_GOOSE_RECT  # noqa: E402
 
 ASSETS = ROOT / "assets"
 SHOTS = ASSETS / "screenshots"
-CARDS = ASSETS / "feature-cards"
 
-GOLD = QColor("#FFD23F")
-CREAM = QColor("#F6F2E7")
-INK = QColor("#0B0D11")
-SLATE = QColor("#141821")
-MUTED = QColor("#8B95A7")
+SCALE = 2
+BG = (15, 17, 23)  # clean solid dark background (#0F1117)
+PAD = 72  # physical px around the widget panel
+MARGIN = 16  # guaranteed clear margin from non-background pixels to the frame edge
+CORNER_RADIUS = 24  # physical px (~12 logical px) panel corners
+SHADOW_BLUR = 14
+SHADOW_DX = 0
+SHADOW_DY = 8
+SHADOW_OPACITY = 170
 
-UI_FONT = "Segoe UI"
-UI_FONT_SEMI = "Segoe UI Semibold"
+MIN_STDDEV = 8.0
+MIN_DISTINCT_GREY = 16
+MIN_CONTRAST = 3.0
+MAX_FILE_BYTES = 4 * 1024 * 1024
 
+API_KEY_RE = re.compile(r"AIza[0-9A-Za-z_\-]{20,}")
+PRIVATE_PATH_RE = re.compile(
+    r"(?i)(?:[A-Za-z]:\\Users\\[^\\\s\"'<>]+|/home/[^/\s\"'<>]+|/Users/[^/\s\"'<>]+)"
+)
 
-# ---------------------------------------------------------------------------
-# Small helpers
-# ---------------------------------------------------------------------------
 _APP: QApplication | None = None
+_TEMP_DIRS: list[Path] = []
 
 
+class VisualCheckError(RuntimeError):
+    """Raised when any objective visual gate fails."""
+
+
+def _fail(label: str, problems: list[str]) -> None:
+    joined = "\n  - ".join(problems)
+    raise VisualCheckError(f"visual checks failed for {label}:\n  - {joined}")
+
+
+# ---------------------------------------------------------------------------
+# Qt / PIL helpers
+# ---------------------------------------------------------------------------
 def _app() -> QApplication:
-    # Hold a module-level reference: letting the QApplication wrapper be
-    # garbage-collected while painters are alive crashes Qt.
     global _APP
     if _APP is None:
         _APP = QApplication.instance() or QApplication([])
+        platform = _APP.platformName()
+        if platform != "windows":
+            raise VisualCheckError(
+                f"real Windows Qt platform required for screenshots, got {platform!r}"
+            )
+        screen = _APP.primaryScreen()
+        if screen is None or screen.devicePixelRatio() < SCALE:
+            raise VisualCheckError(
+                "Qt did not apply the 2x scale factor "
+                f"(devicePixelRatio={screen.devicePixelRatio() if screen else None})"
+            )
     return _APP
-
-
-def _image(w: int, h: int, fill: QColor | None = None) -> QImage:
-    img = QImage(int(w), int(h), QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(fill if fill is not None else Qt.GlobalColor.transparent)
-    return img
-
-
-def _painter(img: QImage) -> QPainter:
-    p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-    return p
-
-
-def _save(img: QImage, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not img.save(str(path), "PNG"):
-        raise RuntimeError(f"could not save {path}")
-    kib = path.stat().st_size / 1024.0
-    print(f"  wrote {path.relative_to(ROOT).as_posix():<48} {img.width()}x{img.height()}  {kib:6.1f} KiB")
-
-
-def _grab(widget) -> QPixmap:
-    """Render *widget* without showing it on the desktop (real Qt platform)."""
-    widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-    widget.show()
-    _app().processEvents()
-    pixmap = widget.grab()
-    widget.hide()
-    _app().processEvents()
-    return pixmap
-
-
-def _backdrop(p: QPainter, w: int, h: int) -> None:
-    grad = QLinearGradient(0, 0, 0, h)
-    grad.setColorAt(0.0, QColor("#1B2029"))
-    grad.setColorAt(0.55, QColor("#13161C"))
-    grad.setColorAt(1.0, QColor("#0B0D11"))
-    p.fillRect(QRect(0, 0, w, h), QBrush(grad))
-    glow = QRadialGradient(w * 0.5, h * 1.0, w * 0.6)
-    glow.setColorAt(0.0, QColor(255, 210, 63, 30))
-    glow.setColorAt(1.0, QColor(255, 210, 63, 0))
-    p.fillRect(QRect(0, 0, w, h), QBrush(glow))
-
-
-def _taskbar(p: QPainter, w: int, h: int, top: int) -> None:
-    p.fillRect(QRect(0, top, w, h - top), QColor("#0A0C10"))
-    p.setPen(QPen(QColor(255, 255, 255, 16), 1))
-    p.drawLine(0, top, w, top)
-    p.setPen(Qt.PenStyle.NoPen)
-    x = w / 2.0 - 5 * 17.0
-    for i, tint in enumerate(("#5B8DEF", "#57C785", "#E9B44C", "#E06C75", "#B07BE0")):
-        color = QColor(tint)
-        color.setAlpha(190)
-        p.setBrush(color)
-        p.drawRoundedRect(QRectF(x + i * 34.0, top + (h - top) / 2.0 - 11.0, 22.0, 22.0), 5.0, 5.0)
-    p.setPen(QColor(230, 236, 244, 190))
-    p.setFont(QFont(UI_FONT, 9))
-    p.drawText(QRect(w - 70, top, 60, h - top), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), "9:41")
-
-
-def _stage(p: QPainter, pe: GoosePainter, x: float, y: float, *, scale: float = 1.0, draw_chair: bool = True) -> None:
-    p.save()
-    p.translate(x, y)
-    p.scale(scale, scale)
-    pe.paint(p, DESIGN_GOOSE_RECT, draw_chair=draw_chair)
-    p.restore()
-
-
-def _text_block(
-    p: QPainter,
-    x: float,
-    y: float,
-    w: float,
-    text: str,
-    font: QFont,
-    color: QColor,
-    *,
-    align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
-) -> float:
-    p.setFont(font)
-    p.setPen(color)
-    fm = QFontMetrics(font)
-    flags = int(Qt.TextFlag.TextWordWrap | align)
-    rect = fm.boundingRect(QRect(0, 0, int(w), 4000), flags, text)
-    p.drawText(QRectF(x, y, w, rect.height() + 4), flags, text)
-    return float(rect.height())
-
-
-def _to_pil(img: QImage):
-    from PIL import Image
-
-    img = img.convertToFormat(QImage.Format.Format_RGBA8888)
-    ptr = img.bits()
-    ptr.setsize(img.sizeInBytes())
-    return Image.frombytes("RGBA", (img.width(), img.height()), bytes(ptr))
-
-
-def _save_gif(frames: list[QImage], path: Path, duration_ms: int, colors: int = 64) -> None:
-    from PIL import Image
-
-    paletted = [
-        _to_pil(frame).convert("P", palette=Image.Palette.ADAPTIVE, colors=colors)
-        for frame in frames
-    ]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    paletted[0].save(
-        path,
-        save_all=True,
-        append_images=paletted[1:],
-        duration=duration_ms,
-        loop=0,
-        optimize=True,
-        disposal=2,
-    )
-    kib = path.stat().st_size / 1024.0
-    print(f"  wrote {path.relative_to(ROOT).as_posix():<48} {frames[0].width()}x{frames[0].height()}  {kib:6.1f} KiB  ({len(frames)} frames)")
 
 
 def _temp_config():
     from da_goose.config_manager import ConfigManager
 
-    return ConfigManager(tempfile.mkdtemp(prefix="dagoose-visuals-"))
+    path = Path(tempfile.mkdtemp(prefix="dagoose-visuals-"))
+    _TEMP_DIRS.append(path)
+    return ConfigManager(path)
 
 
-# ---------------------------------------------------------------------------
-# UI screenshots (real widget renders on the Windows Qt platform)
-# ---------------------------------------------------------------------------
-def _goose_window():
-    from da_goose.goose_window import GooseWindow
-    from da_goose.sound_effects import SoundFX
-
-    SoundFX.configure(False, 0.0)
-    cfg = _temp_config()
-    cfg.set("seasonal_enabled", False, auto_save=False)  # evergreen shots
-    return GooseWindow(cfg)
+def _cleanup_temp_dirs() -> None:
+    while _TEMP_DIRS:
+        shutil.rmtree(_TEMP_DIRS.pop(), ignore_errors=True)
 
 
-def make_goose_scene() -> None:
+def _pixmap_to_pil(pixmap) -> Image.Image:
+    qimg = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+    ptr = qimg.bits()
+    ptr.setsize(qimg.sizeInBytes())
+    return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(ptr))
+
+
+def _grab_widget(widget: QWidget) -> Image.Image:
+    """Grab a shown widget at 2x on the real Windows platform."""
     app = _app()
-    g = _goose_window()
+    widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    widget.show()
+    app.processEvents()
+    pixmap = widget.grab()
+    if pixmap.isNull():
+        raise VisualCheckError(f"QWidget.grab() returned a null pixmap for {widget!r}")
+    if abs(pixmap.devicePixelRatio() - SCALE) > 0.01:
+        raise VisualCheckError(
+            f"expected a {SCALE}x grab, got devicePixelRatio={pixmap.devicePixelRatio()}"
+        )
+    expected = (widget.width() * SCALE, widget.height() * SCALE)
+    if (pixmap.width(), pixmap.height()) != expected:
+        raise VisualCheckError(
+            f"grab size {pixmap.width()}x{pixmap.height()} != expected {expected[0]}x{expected[1]}"
+        )
+    return _pixmap_to_pil(pixmap)
+
+
+def _composite_and_save(widget_img: Image.Image, out_path: Path) -> None:
+    """Place the widget grab on a solid dark backdrop with padding + soft shadow."""
+    ww, wh = widget_img.size
+    width, height = ww + 2 * PAD, wh + 2 * PAD
+    canvas = Image.new("RGBA", (width, height), BG + (255,))
+
+    alpha = widget_img.getchannel("A")
+    amin, _amax = alpha.getextrema()
+    if amin == 0:
+        # Transparent pixels already exist (e.g. rounded menu): use them as the shape.
+        mask = alpha
+        layer = widget_img
+    else:
+        mask = Image.new("L", (ww, wh), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, ww - 1, wh - 1], radius=CORNER_RADIUS, fill=255
+        )
+        layer = widget_img.copy()
+        layer.putalpha(mask)
+
+    shadow_mask = Image.new("L", (width, height), 0)
+    shadow_mask.paste(mask, (PAD + SHADOW_DX, PAD + SHADOW_DY))
+    shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(SHADOW_BLUR))
+    shadow_alpha = shadow_mask.point(lambda v: int(v * SHADOW_OPACITY / 255))
+    shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow.putalpha(shadow_alpha)
+    canvas = Image.alpha_composite(canvas, shadow)
+    canvas.paste(layer, (PAD, PAD), layer)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
+    print(
+        f"  wrote {out_path.relative_to(ROOT).as_posix():<46} "
+        f"{width}x{height}  {out_path.stat().st_size / 1024.0:6.1f} KiB"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Text collection + clipping checks
+# ---------------------------------------------------------------------------
+def _visible_text_widgets(top: QWidget) -> list[QWidget]:
+    widgets: list[QWidget] = []
+    for w in [top, *top.findChildren(QWidget)]:
+        if w is not top and not w.isVisible():
+            continue
+        if isinstance(
+            w,
+            (QLabel, QAbstractButton, QComboBox, QLineEdit, QGroupBox, QTabBar, QTextEdit, QTextBrowser),
+        ):
+            widgets.append(w)
+    return widgets
+
+
+def _collect_visible_texts(top: QWidget) -> list[tuple[str, str]]:
+    texts: list[tuple[str, str]] = []
+
+    def add(kind: str, value: str | None) -> None:
+        if value:
+            texts.append((kind, value))
+
+    for w in _visible_text_widgets(top):
+        if isinstance(w, QLabel):
+            text = w.text()
+            if text and (
+                w.textFormat() == Qt.TextFormat.RichText
+                or (w.textFormat() == Qt.TextFormat.AutoText and "<" in text)
+            ):
+                doc = QTextDocument()
+                doc.setHtml(text)
+                add("QLabel", doc.toPlainText())
+            else:
+                add("QLabel", text)
+        elif isinstance(w, QGroupBox):
+            add("QGroupBox", w.title())
+        elif isinstance(w, QAbstractButton):
+            add(type(w).__name__, w.text())
+        elif isinstance(w, QComboBox):
+            add("QComboBox", w.currentText())
+            for i in range(w.count()):
+                add("QComboBoxItem", w.itemText(i))
+        elif isinstance(w, QLineEdit):
+            add("QLineEdit", w.text())
+            add("QLineEditPlaceholder", w.placeholderText())
+        elif isinstance(w, QTextEdit):
+            add(type(w).__name__, w.toPlainText())
+            add("TextPlaceholder", w.placeholderText())
+    if isinstance(top, QMenu):
+        stack = [top]
+        while stack:
+            menu = stack.pop()
+            for action in menu.actions():
+                if not action.isSeparator():
+                    add("QMenu", action.text())
+                submenu = action.menu()
+                if submenu is not None and submenu not in stack:
+                    stack.append(submenu)
+    return texts
+
+
+def _widget_text_fit_problems(top: QWidget) -> list[str]:
+    """Geometry checks for clipped labels/buttons/tabs/menus/text areas."""
+    problems: list[str] = []
+    for w in _visible_text_widgets(top):
+        if isinstance(w, QLabel):
+            text = w.text()
+            if not text:
+                continue
+            rich = w.textFormat() == Qt.TextFormat.RichText or (
+                w.textFormat() == Qt.TextFormat.AutoText and "<" in text
+            )
+            if rich:
+                doc = QTextDocument()
+                doc.setDocumentMargin(0)
+                doc.setDefaultFont(w.font())
+                doc.setHtml(text)
+                doc.setTextWidth(max(1, w.width()))
+                needed_h = doc.size().height()
+                if needed_h > w.height() + 1:
+                    problems.append(
+                        f"QLabel rich text clipped: {text[:42]!r} needs height "
+                        f"{needed_h:.1f}, has {w.height()}"
+                    )
+                continue
+            fm = QFontMetrics(w.font())
+            if w.wordWrap():
+                br = fm.boundingRect(
+                    QRect(0, 0, max(1, w.width()), 100000),
+                    int(Qt.TextFlag.TextWordWrap),
+                    text,
+                )
+                if br.height() > w.height() + 1 or br.width() > w.width() + 1:
+                    problems.append(
+                        f"QLabel wrapped text clipped: {text[:42]!r} needs "
+                        f"{br.width()}x{br.height()}, has {w.width()}x{w.height()}"
+                    )
+                longest = max((fm.horizontalAdvance(word) for word in text.split()), default=0)
+                if longest > w.width() + 1:
+                    problems.append(
+                        f"QLabel word wider than widget: {text[:42]!r} word {longest}px > {w.width()}px"
+                    )
+            else:
+                max_line = max(
+                    (fm.horizontalAdvance(line) for line in text.split("\n")), default=0
+                )
+                need_h = fm.height() * max(1, text.count("\n") + 1)
+                if max_line > w.width() + 1 or need_h > w.height() + 1:
+                    problems.append(
+                        f"QLabel text clipped: {text[:42]!r} needs {max_line}x{need_h}, "
+                        f"has {w.width()}x{w.height()}"
+                    )
+        elif isinstance(w, QGroupBox):
+            title = w.title()
+            if title:
+                tw = QFontMetrics(w.font()).horizontalAdvance(title)
+                if tw > w.width() - 16:
+                    problems.append(
+                        f"QGroupBox title clipped: {title!r} {tw}px > {w.width() - 16}px"
+                    )
+        elif isinstance(w, QAbstractButton):
+            text = w.text()
+            if not text:
+                continue
+            fm = QFontMetrics(w.font())
+            tw = max((fm.horizontalAdvance(line) for line in text.split("\n")), default=0)
+            sh = w.sizeHint()
+            if tw > w.width() - 4:
+                problems.append(
+                    f"{type(w).__name__} text clipped: {text!r} {tw}px > {w.width() - 4}px"
+                )
+            if sh.width() > w.width() + 2 or sh.height() > w.height() + 2:
+                problems.append(
+                    f"{type(w).__name__} below sizeHint: {text!r} hint "
+                    f"{sh.width()}x{sh.height()}, has {w.width()}x{w.height()}"
+                )
+        elif isinstance(w, QTabBar):
+            fm = QFontMetrics(w.font())
+            for i in range(w.count()):
+                rect = w.tabRect(i)
+                tw = fm.horizontalAdvance(w.tabText(i))
+                if tw > rect.width() - 6 or fm.height() > rect.height():
+                    problems.append(
+                        f"QTabBar tab clipped: {w.tabText(i)!r} text {tw}px, tab {rect.width()}px"
+                    )
+        elif isinstance(w, QComboBox):
+            text = w.currentText()
+            if text:
+                tw = QFontMetrics(w.font()).horizontalAdvance(text)
+                if tw > w.width() - 32:
+                    problems.append(
+                        f"QComboBox text clipped: {text!r} {tw}px > {w.width() - 32}px"
+                    )
+        elif isinstance(w, QLineEdit):
+            for text in (w.text(), w.placeholderText()):
+                if not text:
+                    continue
+                fm = QFontMetrics(w.font())
+                tw = max((fm.horizontalAdvance(line) for line in text.split("\n")), default=0)
+                if tw > w.width() - 6:
+                    problems.append(
+                        f"QLineEdit text clipped: {text!r} {tw}px > {w.width() - 6}px"
+                    )
+        elif isinstance(w, (QTextEdit, QTextBrowser)):
+            if w.verticalScrollBar().maximum() > 0 or w.horizontalScrollBar().maximum() > 0:
+                problems.append(
+                    f"{type(w).__name__} content clipped/scrollable "
+                    f"(v={w.verticalScrollBar().maximum()}, h={w.horizontalScrollBar().maximum()})"
+                )
+            placeholder = w.placeholderText() if isinstance(w, QTextEdit) else ""
+            if placeholder and not w.toPlainText():
+                fm = QFontMetrics(w.font())
+                if fm.horizontalAdvance(placeholder) > w.viewport().width() - 4:
+                    problems.append(
+                        f"{type(w).__name__} placeholder clipped: {placeholder!r}"
+                    )
+
+    if isinstance(top, QMenu):
+        fm = QFontMetrics(top.font())
+        for action in top.actions():
+            if action.isSeparator():
+                continue
+            text = action.text()
+            rect = top.actionGeometry(action)
+            if rect.isEmpty():
+                problems.append(f"QMenu action has empty geometry: {text!r}")
+                continue
+            reserve = 34 + (18 if action.menu() is not None else 0)
+            tw = fm.horizontalAdvance(text)
+            if tw > rect.width() - reserve or fm.height() > rect.height():
+                problems.append(
+                    f"QMenu action text clipped: {text!r} {tw}px > {rect.width() - reserve}px"
+                )
+
+    # Every visible child should sit inside the grabbed top-level widget so the
+    # screenshot does not crop any widget at the frame edge.
+    for w in top.findChildren(QWidget):
+        if not w.isVisible() or w.width() <= 0 or w.height() <= 0:
+            continue
+        if isinstance(w, QMenu):
+            continue
+        pos = w.mapTo(top, QPoint(0, 0))
+        if (
+            pos.x() < -1
+            or pos.y() < -1
+            or pos.x() + w.width() > top.width() + 1
+            or pos.y() + w.height() > top.height() + 1
+        ):
+            problems.append(
+                f"{type(w).__name__} outside the captured widget: "
+                f"{pos.x()},{pos.y()} {w.width()}x{w.height()} vs {top.width()}x{top.height()}"
+            )
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Contrast checks (WCAG relative luminance from rendered pixels)
+# ---------------------------------------------------------------------------
+def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+    def channel(value: int) -> float:
+        c = value / 255.0
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = rgb
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
+def _contrast_ratio(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    la, lb = _relative_luminance(a), _relative_luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _crop_contrast(crop: Image.Image) -> tuple[float, tuple[int, int, int], tuple[int, int, int]] | None:
+    rgb = crop.convert("RGB")
+    colors = rgb.getcolors(maxcolors=1_000_000)
+    if colors is None:
+        rgb = rgb.quantize(colors=128, method=Image.Quantize.MEDIANCUT).convert("RGB")
+        colors = rgb.getcolors(maxcolors=1_000_000) or []
+    if not colors:
+        return None
+    total = sum(count for count, _ in colors)
+    bg_count, bg_color = max(colors, key=lambda item: item[0])
+    min_count = max(2, total // 2000)
+    best_ratio = 1.0
+    best_fg = bg_color
+    for count, color in colors:
+        if color == bg_color or count < min_count:
+            continue
+        ratio = _contrast_ratio(color, bg_color)
+        if ratio > best_ratio:
+            best_ratio, best_fg = ratio, color
+    return best_ratio, bg_color, best_fg
+
+
+def _widget_contrast_problems(
+    top: QWidget, widget_img: Image.Image
+) -> tuple[list[str], float, str]:
+    problems: list[str] = []
+    min_ratio = 99.0
+    min_widget = ""
+
+    def check_region(name: str, logical_rect: QRect) -> None:
+        nonlocal min_ratio, min_widget
+        x = max(0, logical_rect.x() * SCALE)
+        y = max(0, logical_rect.y() * SCALE)
+        w = min(widget_img.width - x, logical_rect.width() * SCALE)
+        h = min(widget_img.height - y, logical_rect.height() * SCALE)
+        if w <= 0 or h <= 0:
+            return
+        result = _crop_contrast(widget_img.crop((x, y, x + w, y + h)))
+        if result is None:
+            return
+        ratio, _bg, _fg = result
+        if ratio < min_ratio:
+            min_ratio, min_widget = ratio, name
+        if ratio < MIN_CONTRAST:
+            problems.append(
+                f"low text contrast in {name}: {ratio:.2f}:1 (minimum {MIN_CONTRAST:.1f}:1)"
+            )
+
+    for w in _visible_text_widgets(top):
+        if isinstance(w, QLabel):
+            text = w.text()
+            if not text:
+                continue
+            # Rich HTML labels: only verify contrast when visible text exists.
+            pos = w.mapTo(top, QPoint(0, 0))
+            check_region(f"QLabel {text[:32]!r}", QRect(pos, w.size()))
+        elif isinstance(w, QGroupBox):
+            if not w.title():
+                continue
+            pos = w.mapTo(top, QPoint(0, 0))
+            # Group box title strip only (avoid unrelated child widgets' pixels).
+            check_region(
+                f"QGroupBox title {w.title()[:32]!r}",
+                QRect(pos.x(), pos.y(), w.width(), min(w.height(), 26)),
+            )
+        elif isinstance(w, QAbstractButton):
+            if not w.text():
+                continue
+            pos = w.mapTo(top, QPoint(0, 0))
+            check_region(f"{type(w).__name__} {w.text()[:32]!r}", QRect(pos, w.size()))
+        elif isinstance(w, QTabBar):
+            for i in range(w.count()):
+                pos = w.mapTo(top, QPoint(0, 0))
+                check_region(f"Tab {w.tabText(i)!r}", w.tabRect(i).translated(pos))
+        elif isinstance(w, QComboBox):
+            if not w.currentText():
+                continue
+            pos = w.mapTo(top, QPoint(0, 0))
+            check_region(f"QComboBox {w.currentText()[:32]!r}", QRect(pos, w.size()))
+        elif isinstance(w, QLineEdit):
+            text = w.text() or w.placeholderText()
+            if not text:
+                continue
+            pos = w.mapTo(top, QPoint(0, 0))
+            check_region(f"QLineEdit {text[:32]!r}", QRect(pos, w.size()))
+        elif isinstance(w, (QTextEdit, QTextBrowser)):
+            viewport = w.viewport()
+            pos = viewport.mapTo(top, QPoint(0, 0))
+            label = (w.toPlainText() or (w.placeholderText() if isinstance(w, QTextEdit) else ""))[:32]
+            check_region(f"{type(w).__name__} {label!r}", QRect(pos, viewport.size()))
+    if isinstance(top, QMenu):
+        for action in top.actions():
+            if action.isSeparator():
+                continue
+            check_region(f"QMenu {action.text()[:32]!r}", top.actionGeometry(action))
+    return problems, min_ratio, min_widget
+
+
+# ---------------------------------------------------------------------------
+# Personal-data checks
+# ---------------------------------------------------------------------------
+def _forbidden_personal_strings() -> list[str]:
+    candidates: list[str] = []
     try:
-        g.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-        g.show()
-        app.processEvents()
-        g.say("WHAACK! Back to work, human. The tab won't close itself.", duration_sec=60)
-        bubble = g.speech_bubble
-        for _ in range(800):
-            if bubble._displayed_text == bubble._full_text:
+        home = str(Path.home())
+        if len(home) > 3:
+            candidates.append(home)
+            candidates.append(home.replace("\\", "/"))
+    except Exception:
+        pass
+    for env_key in ("USERPROFILE", "HOME"):
+        value = os.environ.get(env_key)
+        if value and len(value) > 3:
+            candidates.append(value)
+            candidates.append(value.replace("\\", "/"))
+    for user in (getpass.getuser(), os.environ.get("USERNAME"), os.environ.get("USER")):
+        if user and len(user) >= 3:
+            candidates.append(user)
+    # Deduplicate, prefer longer strings first.
+    unique = sorted({item for item in candidates if item}, key=len, reverse=True)
+    return unique
+
+
+def _personal_data_problems(top: QWidget, saved_path: Path) -> list[str]:
+    problems: list[str] = []
+    texts = _collect_visible_texts(top)
+    haystack = "\n".join(value for _, value in texts)
+    for kind, value in texts:
+        if API_KEY_RE.search(value):
+            problems.append(f"API-key-like value rendered in {kind}: {value[:40]!r}")
+    if PRIVATE_PATH_RE.search(haystack):
+        problems.append("user/private filesystem path rendered in widget text")
+    for needle in _forbidden_personal_strings():
+        if needle.lower() in haystack.lower():
+            # A username that is also a normal UI word is still worth surfacing.
+            problems.append(f"personal value {needle!r} found in rendered widget text")
+
+    raw = saved_path.read_bytes()
+    for needle in _forbidden_personal_strings():
+        encoded = needle.encode("utf-8", errors="ignore")
+        if encoded and encoded in raw:
+            problems.append(f"personal value {needle!r} found in saved PNG bytes")
+    if API_KEY_RE.search(raw.decode("latin-1", errors="ignore")):
+        problems.append("API-key-like string found in saved PNG bytes")
+
+    try:
+        with Image.open(saved_path) as im:
+            info = {k: str(v) for k, v in im.info.items()}
+        info_text = "\n".join(f"{k}={v}" for k, v in info.items())
+        if API_KEY_RE.search(info_text):
+            problems.append("API-key-like string in PNG metadata")
+        for needle in _forbidden_personal_strings():
+            if needle.lower() in info_text.lower():
+                problems.append(f"personal value {needle!r} in PNG metadata")
+    except Exception as exc:  # pragma: no cover - defensive
+        problems.append(f"could not read saved PNG metadata: {exc}")
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Saved-image checks: size, non-blank, background, margins, shadow
+# ---------------------------------------------------------------------------
+def _verify_saved_image(
+    path: Path,
+    widget_logical_size: tuple[int, int],
+    label: str,
+) -> list[str]:
+    problems: list[str] = []
+    expected_w = widget_logical_size[0] * SCALE + 2 * PAD
+    expected_h = widget_logical_size[1] * SCALE + 2 * PAD
+    if not path.is_file():
+        return [f"missing output file {path}"]
+    size_bytes = path.stat().st_size
+    if size_bytes > MAX_FILE_BYTES:
+        problems.append(f"file too large: {size_bytes} bytes > {MAX_FILE_BYTES}")
+    with Image.open(path) as im:
+        im.load()
+        if im.format != "PNG":
+            problems.append(f"expected PNG, got {im.format}")
+        if im.size != (expected_w, expected_h):
+            problems.append(
+                f"wrong size {im.size[0]}x{im.size[1]}, expected {expected_w}x{expected_h}"
+            )
+        rgb = im.convert("RGB")
+    width, height = rgb.size
+
+    # 1) Non-blank: variance / unique grey levels.
+    gray = rgb.convert("L")
+    stddev = ImageStat.Stat(gray).stddev[0]
+    distinct = sum(1 for count in gray.histogram() if count > 0)
+    if stddev < MIN_STDDEV:
+        problems.append(f"image looks blank: grayscale stddev {stddev:.2f} < {MIN_STDDEV}")
+    if distinct < MIN_DISTINCT_GREY:
+        problems.append(f"image has too few tones: {distinct} unique grey values")
+
+    # 2) Clean solid dark background on the outer border band.
+    bg_img = Image.new("RGB", (width, height), BG)
+    for name, box in (
+        ("top", (0, 0, width, MARGIN)),
+        ("bottom", (0, height - MARGIN, width, height)),
+        ("left", (0, 0, MARGIN, height)),
+        ("right", (width - MARGIN, 0, width, height)),
+    ):
+        extrema = rgb.crop(box).getextrema()
+        for channel, (lo, hi) in enumerate(extrema):
+            if lo != BG[channel] or hi != BG[channel]:
+                problems.append(
+                    f"background not clean/solid in {name} margin: channel {channel} {lo}..{hi}"
+                )
                 break
-            bubble._on_type_tick()
-        bubble._opacity = 1.0
-        bubble._fade_progress = 1.0
-        bubble.update()
-        app.processEvents()
-        overlay = g.grab()
-        stage = QRect(int(g._home_local.x()), int(g._home_local.y()), g._stage_w, g._stage_h)
-        region = stage.united(bubble.geometry()).adjusted(-28, -18, 28, 12)
-        region = region.intersected(QRect(0, 0, overlay.width(), overlay.height()))
-        crop = overlay.copy(region)
-    finally:
-        g._cleanup()
-        g.deleteLater()
-        app.processEvents()
+    if sum(BG) / 3.0 > 60:
+        problems.append("background is not dark")
 
-    w, h = 1280, 560
-    img = _image(w, h)
-    p = _painter(img)
-    _backdrop(p, w, h)
-    taskbar_top = h - 48
-    _taskbar(p, w, h, taskbar_top)
-    x = int(w / 2 - crop.width() / 2)
-    y = int(taskbar_top + 5 - crop.height())
-    p.drawPixmap(x, y, crop)
-    p.end()
-    _save(img, SHOTS / "goose-on-taskbar.png")
+    # 3) Subject (widget + shadow) fully inside frame with margin.
+    diff = ImageChops.difference(rgb, bg_img)
+    r, g, b = diff.split()
+    maxdiff = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    subject_mask = maxdiff.point(lambda p: 255 if p > 3 else 0)
+    bbox = subject_mask.getbbox()
+    if bbox is None:
+        problems.append("no visible subject pixels")
+    else:
+        left, top, right, bottom = bbox
+        margins = (left, top, width - right, height - bottom)
+        labels = ("left", "top", "right", "bottom")
+        for side, value in zip(labels, margins, strict=True):
+            if value < MARGIN:
+                problems.append(
+                    f"subject too close to {side} edge: margin {value}px < {MARGIN}px"
+                )
 
+    # 4) Soft shadow present outside the widget rectangle, inside the margins.
+    wx, wy = PAD, PAD
+    ww, wh = widget_logical_size[0] * SCALE, widget_logical_size[1] * SCALE
+    shadow_zone = (wx + 8, wy + wh + 1, wx + ww - 8, min(height - MARGIN, wy + wh + SHADOW_BLUR * 3))
+    if shadow_zone[3] > shadow_zone[1] and shadow_zone[2] > shadow_zone[0]:
+        zone_mask = subject_mask.crop(shadow_zone)
+        zone_diff = maxdiff.crop(shadow_zone)
+        if zone_mask.histogram()[255] < 50 or zone_diff.getextrema()[1] <= 3:
+            problems.append("soft shadow is missing or invisible below the widget")
+    else:
+        problems.append("shadow check zone is empty")
 
-def make_menu() -> None:
-    app = _app()
-    g = _goose_window()
-    try:
-        menu = QMenu()
-        g._rebuild_menu(menu, include_toggle=True)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-        menu.show()
-        app.processEvents()
-        pm = menu.grab()
-        menu.hide()
-    finally:
-        g._cleanup()
-        g.deleteLater()
-        app.processEvents()
-
-    w = pm.width() + 64
-    h = pm.height() + 64
-    img = _image(w, h)
-    p = _painter(img)
-    _backdrop(p, w, h)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 110))
-    p.drawRoundedRect(QRectF(36, 36, pm.width(), pm.height()), 10, 10)
-    p.drawPixmap(32, 32, pm)
-    p.end()
-    _save(img, SHOTS / "context-menu.png")
+    print(
+        f"  checked {label:<22} size={width}x{height} stddev={stddev:.1f} "
+        f"tones={distinct} margin={margins if bbox else None}"
+    )
+    return problems
 
 
-def make_settings() -> None:
-    app = _app()
+# ---------------------------------------------------------------------------
+# Screenshot tasks
+# ---------------------------------------------------------------------------
+@dataclass
+class ShotResult:
+    widget_img: Image.Image
+    logical_size: tuple[int, int]
+    top: QWidget
+    label: str
+    out_name: str
+
+
+def _verify_and_save(result: ShotResult) -> None:
+    out_path = SHOTS / result.out_name
+    _composite_and_save(result.widget_img, out_path)
+    problems: list[str] = []
+
+    fit_problems = _widget_text_fit_problems(result.top)
+    problems.extend(fit_problems)
+
+    contrast_problems, min_ratio, min_widget = _widget_contrast_problems(
+        result.top, result.widget_img
+    )
+    problems.extend(contrast_problems)
+    problems.extend(_personal_data_problems(result.top, out_path))
+    problems.extend(_verify_saved_image(out_path, result.logical_size, result.label))
+    if problems:
+        _fail(result.label, problems)
+    print(
+        f"  passed {result.label:<23} text-fit=ok contrast-min={min_ratio:.2f}:1 "
+        f"({min_widget[:36]}) privacy=ok"
+    )
+
+
+def _capture_settings_tab(tab_index: int, out_name: str) -> None:
     from da_goose.settings_dialog import SettingsDialog
 
-    dlg = SettingsDialog(_temp_config())
+    app = _app()
+    cfg = _temp_config()
+    dlg = SettingsDialog(cfg)
     try:
+        dlg.resize(660, 720)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         dlg.show()
         app.processEvents()
         tabs = dlg.findChild(QTabWidget)
         assert tabs is not None
-        for index, name in enumerate(("settings-ai.png", "settings-guard.png", "settings-appearance.png")):
-            tabs.setCurrentIndex(index)
+        tabs.setCurrentIndex(tab_index)
+        app.processEvents()
+        scroll = tabs.widget(tab_index)
+        assert scroll is not None
+        for _ in range(30):
+            maximum = scroll.verticalScrollBar().maximum() if isinstance(scroll, QAbstractScrollArea) else 0
+            if maximum <= 0:
+                break
+            dlg.resize(dlg.width(), dlg.height() + max(1, maximum))
             app.processEvents()
-            _save(dlg.grab().toImage(), SHOTS / name)
+        if isinstance(scroll, QAbstractScrollArea) and scroll.verticalScrollBar().maximum() > 0:
+            raise VisualCheckError(
+                f"settings tab {tab_index} still scrollable after resizing dialog"
+            )
+        if dlg.width() != 660 or dlg.height() < 720:
+            raise VisualCheckError(
+                f"unexpected settings dialog size {dlg.width()}x{dlg.height()}"
+            )
+        widget_img = _grab_widget(dlg)
+        _verify_and_save(
+            ShotResult(
+                widget_img=widget_img,
+                logical_size=(dlg.width(), dlg.height()),
+                top=dlg,
+                label=out_name.removesuffix(".png"),
+                out_name=out_name,
+            )
+        )
     finally:
         dlg.hide()
         dlg.deleteLater()
         app.processEvents()
 
 
-def make_dialogs() -> None:
-    from da_goose.dialogs import AboutDialog, FirstRunConsentDialog
-
-    for name, factory in (("about-dialog.png", AboutDialog), ("consent-dialog.png", FirstRunConsentDialog)):
-        dlg = factory()
-        try:
-            _save(_grab(dlg).toImage(), SHOTS / name)
-        finally:
-            dlg.deleteLater()
-            _app().processEvents()
+def make_settings_ai() -> None:
+    _capture_settings_tab(0, "settings-ai.png")
 
 
-# ---------------------------------------------------------------------------
-# Skins gallery (2x supersampled renders through the real painter)
-# ---------------------------------------------------------------------------
-def make_skin_gallery() -> None:
-    cols, rows = 4, 3
-    cw, ch, label_h, pad = 300, 252, 30, 16
-    w = pad + cols * (cw + pad)
-    h = pad + rows * (ch + label_h + pad)
-    img = _image(w, h)
-    p = _painter(img)
-    _backdrop(p, w, h)
-    for index, (key, skin) in enumerate(SKINS.items()):
-        row, col = divmod(index, cols)
-        x = pad + col * (cw + pad)
-        y = pad + row * (ch + label_h + pad)
-        p.setPen(QPen(QColor(255, 255, 255, 22), 1))
-        p.setBrush(QColor(255, 255, 255, 6))
-        p.drawRoundedRect(QRectF(x, y, cw, ch), 14, 14)
-
-        ss = 2  # render at 2x, downscale into the cell for crisp edges
-        cell = _image(cw * ss, ch * ss)
-        cp = _painter(cell)
-        pe = GoosePainter(key)
-        pe.breathing_time = 1.0
-        pe.chair_angle = 0.0
-        pe.seasonal_enabled = False  # show each skin's own identity, not the birthday hat
-        s = min(cw / 320.0, ch / 270.0) * ss
-        cp.translate((cw * ss - 320 * s) / 2.0, (ch * ss - 270 * s) / 2.0)
-        cp.scale(s, s)
-        pe.paint(cp, DESIGN_GOOSE_RECT, draw_chair=True)
-        cp.end()
-        p.drawImage(QRectF(x, y, cw, ch), cell)
-
-        label = "".join(ch for ch in skin["name"] if ord(ch) < 128).strip()
-        p.setFont(QFont(UI_FONT_SEMI, 11))
-        p.setPen(QColor("#E7ECF3"))
-        p.drawText(QRect(x, y + ch, cw, label_h), int(Qt.AlignmentFlag.AlignCenter), label)
-    p.end()
-    _save(img, ASSETS / "skins-gallery.png")
+def make_settings_guard() -> None:
+    _capture_settings_tab(1, "settings-guard.png")
 
 
-# ---------------------------------------------------------------------------
-# Feature cards & social preview
-# ---------------------------------------------------------------------------
-def _card(
-    name: str,
-    title: str,
-    caption: str,
-    *,
-    skin: str = "classic",
-    pose: Callable[[GoosePainter], None] | None = None,
-    w: int = 640,
-    h: int = 400,
-) -> None:
-    img = _image(w, h)
-    p = _painter(img)
-    _backdrop(p, w, h)
-
-    p.setPen(QPen(QColor(255, 255, 255, 20), 1))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawRoundedRect(QRectF(10.5, 10.5, w - 21, h - 21), 18, 18)
-
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(GOLD)
-    p.drawRoundedRect(QRectF(40, 38, 44, 5), 2.5, 2.5)
-
-    p.setFont(QFont(UI_FONT_SEMI, 9))
-    p.setPen(QColor(255, 210, 63, 210))
-    p.drawText(QRect(40, 52, 320, 18), int(Qt.AlignmentFlag.AlignLeft), "DA GOOSE COMPANION")
-
-    _text_block(p, 40, 78, 330, title, QFont(UI_FONT_SEMI, 21), CREAM)
-    _text_block(p, 40, 168, 330, caption, QFont(UI_FONT, 11), QColor("#AEB8C6"))
-
-    pe = GoosePainter(skin)
-    pe.breathing_time = 1.0
-    pe.chair_angle = 0.0
-    pe.seasonal_enabled = False
-    if pose is not None:
-        pose(pe)
-    _stage(p, pe, w - 300, h - 262, scale=0.92)
-
-    p.setFont(QFont(UI_FONT, 8))
-    p.setPen(QColor(139, 149, 167, 170))
-    p.drawText(QRect(40, h - 42, w - 80, 16), int(Qt.AlignmentFlag.AlignLeft), "Windows 10/11  ·  PyQt6  ·  MIT License")
-    p.end()
-    _save(img, CARDS / name)
+def make_settings_appearance() -> None:
+    _capture_settings_tab(2, "settings-appearance.png")
 
 
-def make_cards() -> None:
-    def heist(pe: GoosePainter) -> None:
-        pe.stolen_item = "bell"
-
-    def nap(pe: GoosePainter) -> None:
-        pe.set_expression("sleeping")
-
-    _card(
-        "ai-screen-peeker.png",
-        "AI Screen Peeker",
-        "Ask the goose what it sees. Gemini reads a downscaled screenshot of your screen "
-        "only when you peek (or enable Auto Peek) - never in the background.",
-        skin="coder",
-    )
-    _card(
-        "doomscroll-guard.png",
-        "Doomscroll Guard",
-        "Watches window titles, not your screen. Snooze it, allowlist your study tabs, "
-        "and opt in to Boss Chase. Closing windows stays OFF by default.",
-        skin="detective",
-    )
-    _card(
-        "roaming-goose-heist.png",
-        "Roaming & Goose Heist",
-        "The goose hops off the chair and patrols the taskbar - or steals your shiny things. "
-        "Click it to get them back.",
-        pose=heist,
-    )
-    _card(
-        "skins-and-animations.png",
-        "11 Skins, 22 Idle Animations",
-        "From Classic to Neon Cyberpunk, each skin with its own quips. Left alone, the goose "
-        "cycles 22 hand-coded animations.",
-        skin="cyberpunk",
-    )
-    _card(
-        "goose-sounds.png",
-        "Real Goose Sounds",
-        "19 bundled clips from real recordings: honks, angry scolds, gosling peeps and a tackle "
-        "thud. Volume slider, plus your own pack folder.",
-        skin="coffee",
-    )
-    _card(
-        "chaos-modes.png",
-        "Chaos Modes",
-        "Goose Heist, Maximum Goose Overdrive, Baby Goslings, Honk Bomb and Goose DJ Beat - "
-        "one click each from the menu.",
-        skin="king",
-    )
-    _card(
-        "quiet-nap.png",
-        "Naps Included",
-        "Take a nap in the tray menu or let the goose doze after a while. Pauses in fullscreen "
-        "apps, and on lock or suspend.",
-        pose=nap,
-    )
+def _capture_dialog(dialog_cls, out_name: str, expected_size: tuple[int, int] | None = None) -> None:
+    app = _app()
+    dlg = dialog_cls()
+    try:
+        if expected_size is not None and (dlg.width(), dlg.height()) != expected_size:
+            raise VisualCheckError(
+                f"{dialog_cls.__name__} size {dlg.width()}x{dlg.height()} != {expected_size}"
+            )
+        widget_img = _grab_widget(dlg)
+        _verify_and_save(
+            ShotResult(
+                widget_img=widget_img,
+                logical_size=(dlg.width(), dlg.height()),
+                top=dlg,
+                label=out_name.removesuffix(".png"),
+                out_name=out_name,
+            )
+        )
+    finally:
+        dlg.hide()
+        dlg.deleteLater()
+        app.processEvents()
 
 
-def make_social_preview() -> None:
-    w, h = 1280, 640
-    img = _image(w, h)
-    p = _painter(img)
-    _backdrop(p, w, h)
+def make_about() -> None:
+    from da_goose.dialogs import AboutDialog
 
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(GOLD)
-    p.drawRoundedRect(QRectF(80, 118, 60, 6), 3, 3)
-
-    p.setFont(QFont(UI_FONT_SEMI, 42))
-    p.setPen(CREAM)
-    p.drawText(QRect(76, 140, 620, 80), int(Qt.AlignmentFlag.AlignLeft), "Da Goose")
-    p.drawText(QRect(76, 208, 620, 80), int(Qt.AlignmentFlag.AlignLeft), "Companion")
-
-    _text_block(
-        p, 80, 300, 520,
-        "A mischievous desktop goose for your Windows taskbar: roaming, skins, chaos modes, real honks and an optional AI peek.",
-        QFont(UI_FONT, 15), QColor("#B6C0CD"),
-    )
-
-    p.setFont(QFont(UI_FONT, 12))
-    p.setPen(QColor("#8B95A7"))
-    p.drawText(QRect(80, 470, 560, 24), int(Qt.AlignmentFlag.AlignLeft), "Windows 10/11  ·  Python 3.10+  ·  PyQt6  ·  MIT License")
-    p.setPen(GOLD)
-    p.setFont(QFont(UI_FONT_SEMI, 12))
-    p.drawText(QRect(80, 500, 560, 24), int(Qt.AlignmentFlag.AlignLeft), "github.com/Belal-ElKhayat/Da-Goose-Companion")
-
-    pe = GoosePainter("classic")
-    pe.breathing_time = 1.0
-    pe.chair_angle = 0.0
-    pe.seasonal_enabled = False
-    stage_x, stage_y, stage_scale = 760.0, 236.0, 1.35
-    _stage(p, pe, stage_x, stage_y, scale=stage_scale)
-
-    from da_goose.speech_bubble import SpeechBubble
-
-    bubble = SpeechBubble()
-    bubble.say("WHAACK! Star me and I'll stop stealing your cursor.", speed_ms=1)
-    for _ in range(900):
-        if bubble._displayed_text == bubble._full_text:
-            break
-        bubble._on_type_tick()
-    bubble._opacity = 1.0
-    bubble._fade_progress = 1.0
-    bubble.update()
-    head_x = stage_x + 176.0 * stage_scale
-    p.drawPixmap(int(head_x - 0.6 * bubble.width()), 92, bubble.grab())
-    p.end()
-    _save(img, ASSETS / "social-preview.png")
+    _capture_dialog(AboutDialog, "about-dialog.png", expected_size=(480, 390))
 
 
-# ---------------------------------------------------------------------------
-# Animated GIFs
-# ---------------------------------------------------------------------------
-def make_idle_gif() -> None:
-    from da_goose.speech_bubble import SpeechBubble
+def make_consent() -> None:
+    from da_goose.dialogs import FirstRunConsentDialog
 
-    w, h, frames = 480, 420, 42
-    pe = GoosePainter("classic")
-    bubble = SpeechBubble()
-    bubble.say("WHAACK! Still debugging? I'll wait.", speed_ms=8)
-    bubble._opacity = 1.0
-    bubble._fade_progress = 1.0
-    stage_x, stage_y = (w - 320) / 2.0, h - 270 - 6
-    images: list[QImage] = []
-    for _ in range(frames):
-        pe.update_animation(1 / 12.0)
-        bubble._on_type_tick()
-        bubble.update()
-        img = _image(w, h)
-        p = _painter(img)
-        _backdrop(p, w, h)
-        _taskbar(p, w, h, h - 30)
-        bx = int(stage_x + 176 - 0.6 * bubble.width())
-        p.drawPixmap(bx, 8, bubble.grab())
-        _stage(p, pe, stage_x, stage_y)
-        p.end()
-        images.append(img)
-    _save_gif(images, ASSETS / "goose-idle.gif", 83)
+    _capture_dialog(FirstRunConsentDialog, "consent-dialog.png", expected_size=(620, 590))
 
 
-def make_roam_gif() -> None:
-    w, h, frames = 640, 260, 48
-    pe = GoosePainter("classic")
-    pe.is_off_chair = True
-    images: list[QImage] = []
-    half = frames // 2
-    for i in range(frames):
-        if i < half:
-            t = i / half
-            pe.goose_off_x = -230.0 + t * 460.0
-            pe.sprint_dir = 1.0
-        else:
-            t = (i - half) / half
-            pe.goose_off_x = 230.0 - t * 460.0
-            pe.sprint_dir = -1.0
-        pe.update_animation(1 / 15.0)
-        img = _image(w, h)
-        p = _painter(img)
-        _backdrop(p, w, h)
-        _taskbar(p, w, h, h - 54)
-        _stage(p, pe, (w - 320) / 2.0, h - 270 - 8, draw_chair=False)
-        p.end()
-        images.append(img)
-    _save_gif(images, ASSETS / "goose-roam.gif", 66)
+def make_menu() -> None:
+    from da_goose.goose_window import GooseWindow
+    from da_goose.sound_effects import SoundFX
+
+    app = _app()
+    SoundFX.configure(False, 0.0)
+    cfg = _temp_config()
+    goose = GooseWindow(cfg)
+    try:
+        goose.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        goose.show()
+        app.processEvents()
+        menu = QMenu()
+        goose._rebuild_menu(menu, include_toggle=False)
+        widget_img = _grab_widget(menu)
+        if not (170 <= menu.width() <= 320 and 240 <= menu.height() <= 420):
+            raise VisualCheckError(f"unexpected context menu size {menu.width()}x{menu.height()}")
+        actions = [a for a in menu.actions() if not a.isSeparator()]
+        if len(actions) < 10:
+            raise VisualCheckError(f"context menu has too few actions: {len(actions)}")
+        _verify_and_save(
+            ShotResult(
+                widget_img=widget_img,
+                logical_size=(menu.width(), menu.height()),
+                top=menu,
+                label="context-menu",
+                out_name="context-menu.png",
+            )
+        )
+        menu.hide()
+        menu.deleteLater()
+        app.processEvents()
+    finally:
+        goose._cleanup()
+        goose.deleteLater()
+        app.processEvents()
 
 
-def make_heist_gif() -> None:
-    """Goose Heist: the goose runs off with your bell, then you click it back."""
-
-    def finish_typing(bubble: SpeechBubble) -> None:
-        for _ in range(400):
-            if bubble._displayed_text == bubble._full_text:
-                break
-            bubble._on_type_tick()
-        bubble._opacity = 1.0
-        bubble._fade_progress = 1.0
-
-    from da_goose.speech_bubble import SpeechBubble
-
-    w, h, frames = 640, 260, 48
-    pe = GoosePainter("classic")
-    bubble = SpeechBubble()
-    bubble.say("WHAACK! I stole your bell!", speed_ms=8)
-    finish_typing(bubble)
-    pe.stolen_item = "bell"
-    pe.is_off_chair = True
-    images: list[QImage] = []
-    half = frames // 2
-    heist_returned = False
-    for i in range(frames):
-        if i < half:
-            t = i / half
-            pe.goose_off_x = -230.0 + t * 460.0
-            pe.sprint_dir = 1.0
-        else:
-            # Return: click the goose, it gives the bell back and sits home.
-            if not heist_returned:
-                heist_returned = True
-                pe.is_off_chair = False
-                pe.stolen_item = None
-                pe.goose_off_x = 0.0
-                pe.sprint_dir = -1.0
-                bubble.say("WHAACK! Fine, take your bell back!", speed_ms=8)
-                finish_typing(bubble)
-        pe.update_animation(1 / 15.0)
-        img = _image(w, h)
-        p = _painter(img)
-        _backdrop(p, w, h)
-        _taskbar(p, w, h, h - 54)
-        stage_x = (w - 320) / 2.0
-        if bubble.is_bubble_visible:
-            bx = int(stage_x + 176 - 0.6 * bubble.width())
-            p.drawPixmap(bx, 8, bubble.grab())
-        off = pe.is_off_chair
-        _stage(p, pe, stage_x, h - 270 - 8, draw_chair=not off)
-        p.end()
-        images.append(img)
-    _save_gif(images, ASSETS / "goose-heist.gif", 66)
-
-
-# ---------------------------------------------------------------------------
-# Version badge (SVG, version read from the package)
-# ---------------------------------------------------------------------------
-def make_version_badge() -> None:
-    from da_goose import __version__
-
-    label, value = "version", __version__
-    lw, vw, h = 54, 44, 20
-    w = lw + vw
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
-        f'role="img" aria-label="{label}: {value}">\n'
-        f"  <title>{label}: {value}</title>\n"
-        '  <linearGradient id="s" x2="0" y2="100%">\n'
-        '    <stop offset="0" stop-color="#3A4150"/>\n'
-        '    <stop offset="1" stop-color="#232833"/>\n'
-        "  </linearGradient>\n"
-        f'  <rect width="{w}" height="{h}" rx="4" fill="url(#s)"/>\n'
-        f'  <rect x="{lw}" width="{vw}" height="{h}" rx="4" fill="#FFD23F"/>\n'
-        f'  <rect x="{lw}" width="6" height="{h}" fill="#FFD23F"/>\n'
-        f'  <g fill="#E8EDF4" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="10">\n'
-        f'    <text x="{lw / 2}" y="14">{label}</text>\n'
-        f'  </g>\n'
-        f'  <g fill="#1A1C23" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" '
-        f'font-size="10" font-weight="bold">\n'
-        f'    <text x="{lw + vw / 2}" y="14">{value}</text>\n'
-        f"  </g>\n"
-        "</svg>\n"
-    )
-    path = ASSETS / "badge-version.svg"
-    path.write_text(svg, encoding="utf-8")
-    print(f"  wrote {path.relative_to(ROOT).as_posix():<48} {w}x{h}  {path.stat().st_size / 1024.0:6.1f} KiB")
-
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 TASKS: dict[str, Callable[[], None]] = {
-    "scene": make_goose_scene,
+    "about": make_about,
+    "consent": make_consent,
     "menu": make_menu,
-    "settings": make_settings,
-    "dialogs": make_dialogs,
-    "skins": make_skin_gallery,
-    "cards": make_cards,
-    "social": make_social_preview,
-    "idle": make_idle_gif,
-    "roam": make_roam_gif,
-    "heist": make_heist_gif,
-    "badge": make_version_badge,
+    "settings-ai": make_settings_ai,
+    "settings-appearance": make_settings_appearance,
+    "settings-guard": make_settings_guard,
 }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate README visuals with the app's own painter.")
-    parser.add_argument("--only", nargs="+", choices=sorted(TASKS), help="generate just these visuals")
-    parser.add_argument("--list", action="store_true", help="list the available visuals and exit")
+    parser = argparse.ArgumentParser(description="Capture and verify README UI screenshots.")
+    parser.add_argument("--only", nargs="+", choices=sorted(TASKS), help="generate just these shots")
+    parser.add_argument("--list", action="store_true", help="list the available shots and exit")
     args = parser.parse_args(argv)
     if args.list:
         for name in sorted(TASKS):
             print(name)
         return 0
-    _app()
-    names = args.only or list(TASKS)
-    for name in names:
-        print(f"[{name}]")
-        TASKS[name]()
+    try:
+        _app()
+        names = args.only or list(TASKS)
+        for name in names:
+            print(f"[{name}]")
+            TASKS[name]()
+    except VisualCheckError as exc:
+        print(f"\nERROR: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        _cleanup_temp_dirs()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

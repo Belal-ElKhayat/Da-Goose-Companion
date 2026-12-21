@@ -5,3 +5,5 @@ pyinstaller==6.22.3
 pytest==9.2.0
 ruff==0.17.8
 mypy==2.5.0
+# Used by tools/make_readme_visuals.py (not needed at runtime)
+Pillow==13.0.0
